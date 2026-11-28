@@ -32,6 +32,14 @@ namespace UpdateKit
         public string PublishedAt;
         public bool HasUpdate;
 
+        // 发布附件（用于应用内直接下载更新）
+        public string ExeUrl = "";      // 便携版 MusicPlayer.exe 直链
+        public long ExeSize;
+        public string SetupUrl = "";    // 安装包直链
+        public long SetupSize;
+
+        public bool CanSelfUpdate { get { return !string.IsNullOrEmpty(ExeUrl); } }
+
         public string Headline()
         {
             if (!Ok) return "检查更新失败";
@@ -46,7 +54,7 @@ namespace UpdateKit
         public const string AppName = "轻音播放器";
         public const string Owner = "ml-308";
         public const string RepoSlug = "MusicPlayer";
-        public const string CurrentVersion = "1.3.1";
+        public const string CurrentVersion = "1.5.0";
 
         public const string AppUrl = "https://github.com/" + Owner + "/" + RepoSlug;
         public const string ReleasesUrl = AppUrl + "/releases";
@@ -165,6 +173,7 @@ namespace UpdateKit
                     info.ReleaseUrl = JsonString(body, "html_url");
                     info.PublishedAt = JsonString(body, "published_at");
                     info.Notes = JsonString(body, "body");
+                    ParseAssets(body, info);
                 }
 
                 if (info.Latest.Length == 0)
@@ -208,6 +217,224 @@ namespace UpdateKit
         {
             try { System.Diagnostics.Process.Start(ReleasesUrl); }
             catch (Exception) { }
+        }
+
+        // ===== 发布附件解析（便携 exe / 安装包） =====
+        static void ParseAssets(string body, UpdateInfo info)
+        {
+            if (string.IsNullOrEmpty(body)) return;
+            int key = body.IndexOf("\"assets\"", StringComparison.Ordinal);
+            if (key < 0) return;
+            int arr = body.IndexOf('[', key);
+            if (arr < 0) return;
+
+            int p = arr + 1;
+            while (p < body.Length)
+            {
+                char c = body[p];
+                if (c == '"') { p = SkipJsonString(body, p); continue; }
+                if (c == ']') break;
+                if (c == '{')
+                {
+                    int end = MatchJsonBrace(body, p);
+                    if (end < 0) break;
+                    string obj = body.Substring(p, end - p + 1);
+                    string name = JsonString(obj, "name");
+                    string url = JsonString(obj, "browser_download_url");
+                    long size = JsonLong(obj, "size");
+                    if (name.Length > 0 && url.Length > 0) ConsiderAsset(info, name, url, size);
+                    p = end + 1;
+                    continue;
+                }
+                p++;
+            }
+        }
+
+        static void ConsiderAsset(UpdateInfo info, string name, string url, long size)
+        {
+            string low = name.ToLowerInvariant();
+            if (!low.EndsWith(".exe")) return;
+            if (low.Contains("setup") || low.Contains("install"))
+            {
+                if (info.SetupUrl.Length == 0) { info.SetupUrl = url; info.SetupSize = size; }
+            }
+            else
+            {
+                if (info.ExeUrl.Length == 0) { info.ExeUrl = url; info.ExeSize = size; }
+            }
+        }
+
+        static int SkipJsonString(string s, int i)
+        {
+            // s[i] == '"'
+            i++;
+            while (i < s.Length)
+            {
+                char c = s[i];
+                if (c == '\\') { i += 2; continue; }
+                if (c == '"') return i + 1;
+                i++;
+            }
+            return i;
+        }
+
+        static int MatchJsonBrace(string s, int i)
+        {
+            int depth = 0;
+            while (i < s.Length)
+            {
+                char c = s[i];
+                if (c == '"') { i = SkipJsonString(s, i); continue; }
+                if (c == '{') depth++;
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+                i++;
+            }
+            return -1;
+        }
+
+        static long JsonLong(string body, string key)
+        {
+            if (string.IsNullOrEmpty(body)) return 0;
+            string needle = "\"" + key + "\"";
+            int i = body.IndexOf(needle, StringComparison.Ordinal);
+            if (i < 0) return 0;
+            int k = i + needle.Length;
+            while (k < body.Length && IsJsonSpace(body[k])) k++;
+            if (k >= body.Length || body[k] != ':') return 0;
+            k++;
+            while (k < body.Length && IsJsonSpace(body[k])) k++;
+            long v = 0;
+            while (k < body.Length && body[k] >= '0' && body[k] <= '9')
+            {
+                v = v * 10 + (body[k] - '0');
+                k++;
+                if (v > 4000000000L) break;
+            }
+            return v;
+        }
+
+        // ===== 下载与自替换更新 =====
+        public static string LastDownloadError = "";
+
+        /// <summary>下载文件到本地（阻塞，后台线程调用）；progress 回调 0-100。</summary>
+        public static bool Download(string url, string target, Action<int> progress)
+        {
+            LastDownloadError = "";
+            try
+            {
+                string dir = Path.GetDirectoryName(target);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                try
+                {
+                    ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | SecurityProtocolType.Tls12;
+                }
+                catch (Exception) { }
+
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.UserAgent = AppSlug + "/" + CurrentVersion + " updater";
+                req.Timeout = 60000;
+                req.ReadWriteTimeout = 60000;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                req.Proxy = null;
+
+                using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
+                using (Stream input = res.GetResponseStream())
+                using (FileStream output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    long total = res.ContentLength;
+                    byte[] buffer = new byte[64 * 1024];
+                    long done = 0;
+                    int lastPct = -1;
+                    int n;
+                    while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        output.Write(buffer, 0, n);
+                        done += n;
+                        if (progress != null && total > 0)
+                        {
+                            int pct = (int)(done * 100 / total);
+                            if (pct != lastPct)
+                            {
+                                lastPct = pct;
+                                try { progress(pct); } catch (Exception) { }
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (WebException we)
+            {
+                LastDownloadError = NetworkErrorText(we);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LastDownloadError = ex.Message;
+                return false;
+            }
+        }
+
+        public static bool LooksLikeExe(string path)
+        {
+            try
+            {
+                using (FileStream fs = File.OpenRead(path))
+                {
+                    return fs.ReadByte() == 'M' && fs.ReadByte() == 'Z';
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>
+        /// 用下载好的 exe 原地替换当前程序，然后由脚本重启。
+        /// 返回 true 表示脚本已启动，调用方应立即退出程序。
+        /// </summary>
+        public static bool ApplyExeUpdate(string downloadedExe, out string error)
+        {
+            error = "";
+            try
+            {
+                string exePath = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+                string dir = Path.GetDirectoryName(exePath);
+                string staged = Path.Combine(dir, "MusicPlayer.update.exe");
+                if (File.Exists(staged)) File.Delete(staged);
+                File.Copy(downloadedExe, staged, true);
+
+                string script = Path.Combine(Path.GetTempPath(), "MusicPlayer-update.cmd");
+                StringBuilder sb = new StringBuilder();
+                sb.Append("@echo off\r\n");
+                sb.Append("ping 127.0.0.1 -n 3 >nul\r\n");          // 等旧进程退出
+                sb.Append("move /y \"" + staged + "\" \"" + exePath + "\" >nul 2>nul\r\n");
+                sb.Append("start \"\" \"" + exePath + "\"\r\n");
+                sb.Append("del \"%~f0\" >nul 2>nul\r\n");
+                File.WriteAllText(script, sb.ToString(), Encoding.Default);
+
+                System.Diagnostics.ProcessStartInfo psi =
+                    new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c \"" + script + "\"");
+                psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                System.Diagnostics.Process.Start(psi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>便携版下载文件默认保存位置。</summary>
+        public static string TempUpdatePath(string version)
+        {
+            string name = AppSlug + "-" + Normalize(version) + ".exe";
+            return Path.Combine(Path.GetTempPath(), name);
         }
 
         // ===== 命令行 =====

@@ -28,7 +28,6 @@ namespace MusicPlayer
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 MainForm form = new MainForm();
-                UpdateKit.UpdatePrompt.ScheduleAutoCheck(form);
                 Application.Run(form);
             }
             catch (Exception ex)

@@ -1,11 +1,13 @@
-﻿// ============================================================================
+// ============================================================================
 //  UpdatePrompt.WinForms.cs — 「发现新版本」提示窗（WinForms）
-//  与 UpdateCheck.cs 配套；启动后延迟检查，发现新版本时弹窗提示。
+//  与 UpdateCheck.cs 配套：后台检查，发现新版本时可直接下载并重启更新。
 // ============================================================================
 using System;
 using System.Drawing;
 using System.Globalization;
+using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace UpdateKit
@@ -17,7 +19,7 @@ namespace UpdateKit
         {
             if (owner == null || !UpdateCheck.AutoEnabled) return;
             if (!UpdateCheck.ForceNow && !UpdateCheck.ShouldAutoCheck()) return;
-            Timer timer = new Timer();
+            System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
             timer.Interval = 2200;
             timer.Tick += delegate
             {
@@ -74,18 +76,37 @@ namespace UpdateKit
                 using (UpdateDialog dlg = new UpdateDialog(info))
                 {
                     dlg.ShowDialog(owner);
+                    if (dlg.UpdateApplied) QuitOwner(owner);
                 }
             }
             catch (Exception) { }
         }
+
+        // 更新成功后退出程序（跳过「关闭时最小化到托盘」），由更新脚本重启新版本
+        static void QuitOwner(IWin32Window owner)
+        {
+            try
+            {
+                MusicPlayer.MainForm mf = owner as MusicPlayer.MainForm;
+                if (mf != null) { mf.QuitForUpdate(); return; }
+            }
+            catch (Exception) { }
+            Application.Exit();
+        }
     }
 
-    /// <summary>发现新版本时的提示窗：立即下载 / 稍后提醒 / 跳过此版本。</summary>
+    /// <summary>发现新版本时的提示窗：直接下载安装 / 稍后提醒 / 跳过此版本。</summary>
     internal sealed class UpdateDialog : Form
     {
         readonly UpdateInfo _info;
         readonly TextBox _notes;
         readonly Button _download;
+        readonly Button _later;
+        readonly Button _skip;
+        readonly ProgressBar _progress;
+        readonly Label _status;
+
+        public bool UpdateApplied;
 
         static readonly Color Ink = Color.FromArgb(26, 26, 30);
         static readonly Color Muted = Color.FromArgb(120, 122, 130);
@@ -101,7 +122,7 @@ namespace UpdateKit
             MinimizeBox = false;
             ShowInTaskbar = true;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 388);
+            ClientSize = new Size(560, 436);
             BackColor = Color.White;
             Font = UiFont(9f);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -147,7 +168,7 @@ namespace UpdateKit
             _notes.BackColor = Color.FromArgb(247, 248, 250);
             _notes.ForeColor = Ink;
             _notes.Font = UiFont(9f);
-            _notes.SetBounds(22, 150, 516, 152);
+            _notes.SetBounds(22, 150, 516, 158);
             _notes.Text = NotesText(info.Notes);
             _notes.SelectionStart = 0;
             _notes.SelectionLength = 0;
@@ -158,26 +179,131 @@ namespace UpdateKit
             link.LinkColor = Accent;
             link.ActiveLinkColor = Accent;
             link.LinkBehavior = LinkBehavior.HoverUnderline;
-            link.SetBounds(22, 310, 200, 20);
+            link.SetBounds(22, 316, 200, 20);
             link.LinkClicked += delegate { UpdateCheck.OpenReleases(); };
             Controls.Add(link);
 
-            // 右对齐排布：立即下载 | 稍后提醒 | 跳过此版本（从右往左算，保证不重叠）
+            _status = new Label();
+            _status.ForeColor = Muted;
+            _status.Font = UiFont(8.5f);
+            _status.AutoEllipsis = true;
+            _status.Text = info.CanSelfUpdate
+                ? "可直接在应用内下载并自动重启更新（约 " + SizeText(info.ExeSize) + "）。"
+                : "此版本没有便携程序附件，将打开 Release 页面手动下载。";
+            _status.SetBounds(22, 340, 516, 20);
+            Controls.Add(_status);
+
+            _progress = new ProgressBar();
+            _progress.Minimum = 0;
+            _progress.Maximum = 100;
+            _progress.Style = ProgressBarStyle.Continuous;
+            _progress.SetBounds(22, 366, 516, 14);
+            _progress.Visible = false;
+            Controls.Add(_progress);
+
+            // 右对齐排布：立即更新 | 稍后提醒 | 跳过此版本
             int rightEdge = ClientSize.Width - 22;
-            _download = MakeButton("立即下载", rightEdge - 86, 344, 86, true);
-            _download.Click += delegate { UpdateCheck.OpenReleases(); Close(); };
+            _download = MakeButton(info.CanSelfUpdate ? "立即更新" : "打开下载页", rightEdge - 96, 392, 96, true);
+            _download.Click += delegate { OnMainAction(); };
             Controls.Add(_download);
 
-            Button later = MakeButton("稍后提醒", rightEdge - 86 - 10 - 100, 344, 100, false);
-            later.Click += delegate { Close(); };
-            Controls.Add(later);
+            _later = MakeButton("稍后提醒", rightEdge - 96 - 10 - 100, 392, 100, false);
+            _later.Click += delegate { Close(); };
+            Controls.Add(_later);
 
-            Button skip = MakeButton("跳过此版本", rightEdge - 86 - 10 - 100 - 10 - 116, 344, 116, false);
-            skip.Click += delegate { UpdateCheck.SkipVersion(_info.Latest); Close(); };
-            Controls.Add(skip);
+            _skip = MakeButton("跳过此版本", rightEdge - 96 - 10 - 100 - 10 - 116, 392, 116, false);
+            _skip.Click += delegate { UpdateCheck.SkipVersion(_info.Latest); Close(); };
+            Controls.Add(_skip);
 
             AcceptButton = _download;
-            CancelButton = later;
+            CancelButton = _later;
+        }
+
+        void OnMainAction()
+        {
+            if (!_info.CanSelfUpdate)
+            {
+                UpdateCheck.OpenReleases();
+                Close();
+                return;
+            }
+            StartDownload();
+        }
+
+        void StartDownload()
+        {
+            _download.Enabled = false;
+            _later.Enabled = false;
+            _skip.Enabled = false;
+            _progress.Visible = true;
+            _progress.Value = 0;
+            _status.Text = "正在下载更新…";
+
+            string target = UpdateCheck.TempUpdatePath(_info.Latest);
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                bool ok = UpdateCheck.Download(_info.ExeUrl, target, delegate(int pct)
+                {
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            if (!IsDisposed) _progress.Value = Math.Max(0, Math.Min(100, pct));
+                        }));
+                    }
+                    catch (Exception) { }
+                });
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate { OnDownloaded(ok, target); }));
+                }
+                catch (Exception) { }
+            });
+        }
+
+        void OnDownloaded(bool ok, string file)
+        {
+            if (ok && !UpdateCheck.LooksLikeExe(file))
+            {
+                ok = false;
+                UpdateCheck.LastDownloadError = "下载内容不是有效的程序文件";
+            }
+            if (!ok)
+            {
+                _status.Text = "下载失败：" + (UpdateCheck.LastDownloadError ?? "未知错误") + "（可打开 Release 页面手动下载）";
+                _progress.Visible = false;
+                EnableButtons();
+                return;
+            }
+
+            _progress.Value = 100;
+            _status.Text = "下载完成，正在重启程序以完成更新…";
+            string err;
+            if (!UpdateCheck.ApplyExeUpdate(file, out err))
+            {
+                _status.Text = "更新失败：" + err + "（可打开 Release 页面手动下载）";
+                _progress.Visible = false;
+                EnableButtons();
+                return;
+            }
+
+            UpdateApplied = true;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+
+        void EnableButtons()
+        {
+            _download.Enabled = true;
+            _later.Enabled = true;
+            _skip.Enabled = true;
+        }
+
+        static string SizeText(long bytes)
+        {
+            if (bytes <= 0) return "未知大小";
+            if (bytes >= 1024L * 1024L) return (bytes / 1048576.0).ToString("0.0") + " MB";
+            return (bytes / 1024.0).ToString("0") + " KB";
         }
 
         static Button MakeButton(string text, int x, int y, int width, bool accent)

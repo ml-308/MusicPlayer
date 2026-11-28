@@ -16,6 +16,9 @@ namespace MusicPlayer
         public string Genre = "";
         public int Year;
         public int TrackNo;
+        public int TrackTotal;
+        public int DiscNo;
+        public int Channels;
         public double Duration;
         public int Bitrate;
         public int SampleRate;
@@ -25,13 +28,20 @@ namespace MusicPlayer
         public bool TagsFailed;
         public string Lyrics = "";
 
+        string titleFallback;   // 缓存文件名回退值，搜索/绘制时不再反复取文件名
+
         public string DisplayTitle
         {
             get
             {
                 if (!string.IsNullOrEmpty(Title)) return Title;
-                try { return System.IO.Path.GetFileNameWithoutExtension(Path); }
-                catch { return Path; }
+                if (titleFallback == null)
+                {
+                    try { titleFallback = System.IO.Path.GetFileNameWithoutExtension(Path); }
+                    catch { titleFallback = Path; }
+                    if (titleFallback == null) titleFallback = "";
+                }
+                return titleFallback;
             }
         }
 
@@ -91,15 +101,23 @@ namespace MusicPlayer
         {
             try
             {
-                long size = t.Size;
-                DateTime mt = DateTime.MinValue;
-                try { mt = File.GetLastWriteTimeUtc(t.Path); } catch { }
+                bool useCache = (s != null && s.UseCache && cache != null);
                 TagInfo info = null;
-                if (s.UseCache && cache != null) info = cache.Get(t.Path, size, mt);
-                if (info == null)
+                if (useCache)
+                {
+                    // 只有启用缓存时才需要额外读取修改时间
+                    DateTime mt = DateTime.MinValue;
+                    try { mt = File.GetLastWriteTimeUtc(t.Path); } catch { }
+                    info = cache.Get(t.Path, t.Size, mt);
+                    if (info == null)
+                    {
+                        info = TagReader.Read(t.Path);
+                        cache.Put(t.Path, t.Size, mt, info);
+                    }
+                }
+                else
                 {
                     info = TagReader.Read(t.Path);
-                    if (s.UseCache && cache != null) cache.Put(t.Path, size, mt, info);
                 }
                 t.Title = info.Title;
                 t.Artist = info.Artist;
@@ -108,6 +126,9 @@ namespace MusicPlayer
                 t.Genre = info.Genre;
                 t.Year = info.Year;
                 t.TrackNo = info.TrackNo;
+                t.TrackTotal = info.TrackTotal;
+                t.DiscNo = info.DiscNo;
+                t.Channels = info.Channels;
                 t.Duration = info.Duration;
                 t.Bitrate = info.Bitrate;
                 t.SampleRate = info.SampleRate;
@@ -218,13 +239,15 @@ namespace MusicPlayer
             public long Size;
             public long MTime;
             public string Title = "", Artist = "", Album = "", AlbumArtist = "", Genre = "";
-            public int Year, TrackNo;
+            public int Year, TrackNo, TrackTotal, DiscNo, Channels;
             public double Duration;
             public int Bitrate, SampleRate;
         }
 
         Dictionary<string, Entry> map = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         bool dirty;
+        // 扫描线程、恢复线程与界面线程会同时访问，简单加锁即可
+        readonly object gate = new object();
 
         public static TagCache Load(string file)
         {
@@ -247,6 +270,8 @@ namespace MusicPlayer
                     e.Album = Json.GetStr(d, "al", ""); e.AlbumArtist = Json.GetStr(d, "aa", "");
                     e.Genre = Json.GetStr(d, "g", "");
                     e.Year = Json.GetInt(d, "y", 0); e.TrackNo = Json.GetInt(d, "n", 0);
+                    e.TrackTotal = Json.GetInt(d, "tt", 0); e.DiscNo = Json.GetInt(d, "dn", 0);
+                    e.Channels = Json.GetInt(d, "ch", 0);
                     e.Duration = Json.GetLong(d, "dur", 0) / 1000.0;
                     e.Bitrate = Json.GetInt(d, "br", 0); e.SampleRate = Json.GetInt(d, "sr", 0);
                     c.map[p] = e;
@@ -260,18 +285,23 @@ namespace MusicPlayer
         {
             try
             {
-                if (!dirty) return;
                 List<object> arr = new List<object>();
-                foreach (KeyValuePair<string, Entry> kv in map)
+                lock (gate)
                 {
-                    Dictionary<string, object> d = new Dictionary<string, object>();
-                    Entry e = kv.Value;
-                    d["p"] = kv.Key; d["sz"] = e.Size; d["mt"] = e.MTime;
-                    d["t"] = e.Title; d["a"] = e.Artist; d["al"] = e.Album; d["aa"] = e.AlbumArtist; d["g"] = e.Genre;
-                    d["y"] = e.Year; d["n"] = e.TrackNo;
-                    d["dur"] = (long)Math.Round(e.Duration * 1000);
-                    d["br"] = e.Bitrate; d["sr"] = e.SampleRate;
-                    arr.Add(d);
+                    if (!dirty) return;
+                    foreach (KeyValuePair<string, Entry> kv in map)
+                    {
+                        Dictionary<string, object> d = new Dictionary<string, object>();
+                        Entry e = kv.Value;
+                        d["p"] = kv.Key; d["sz"] = e.Size; d["mt"] = e.MTime;
+                        d["t"] = e.Title; d["a"] = e.Artist; d["al"] = e.Album; d["aa"] = e.AlbumArtist; d["g"] = e.Genre;
+                        d["y"] = e.Year; d["n"] = e.TrackNo;
+                        d["tt"] = e.TrackTotal; d["dn"] = e.DiscNo; d["ch"] = e.Channels;
+                        d["dur"] = (long)Math.Round(e.Duration * 1000);
+                        d["br"] = e.Bitrate; d["sr"] = e.SampleRate;
+                        arr.Add(d);
+                    }
+                    dirty = false;
                 }
                 string dir = Path.GetDirectoryName(file);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
@@ -289,13 +319,17 @@ namespace MusicPlayer
         public TagInfo Get(string path, long size, DateTime mtime)
         {
             Entry e;
-            if (!map.TryGetValue(path, out e)) return null;
+            lock (gate)
+            {
+                if (!map.TryGetValue(path, out e)) return null;
+            }
             if (e.Size != size) return null;
             long mt = ToUnix(mtime);
             if (e.MTime != mt && mt != 0) return null;
             TagInfo t = new TagInfo();
             t.Title = e.Title; t.Artist = e.Artist; t.Album = e.Album; t.AlbumArtist = e.AlbumArtist;
             t.Genre = e.Genre; t.Year = e.Year; t.TrackNo = e.TrackNo;
+            t.TrackTotal = e.TrackTotal; t.DiscNo = e.DiscNo; t.Channels = e.Channels;
             t.Duration = e.Duration; t.Bitrate = e.Bitrate; t.SampleRate = e.SampleRate;
             return t;
         }
@@ -307,17 +341,16 @@ namespace MusicPlayer
             e.MTime = ToUnix(mtime);
             e.Title = t.Title; e.Artist = t.Artist; e.Album = t.Album; e.AlbumArtist = t.AlbumArtist;
             e.Genre = t.Genre; e.Year = t.Year; e.TrackNo = t.TrackNo;
+            e.TrackTotal = t.TrackTotal; e.DiscNo = t.DiscNo; e.Channels = t.Channels;
             e.Duration = t.Duration; e.Bitrate = t.Bitrate; e.SampleRate = t.SampleRate;
-            map[path] = e;
-            dirty = true;
+            lock (gate) { map[path] = e; dirty = true; }
         }
 
         public void Clear()
         {
-            map.Clear();
-            dirty = true;
+            lock (gate) { map.Clear(); dirty = true; }
         }
 
-        public int Count { get { return map.Count; } }
+        public int Count { get { lock (gate) { return map.Count; } } }
     }
 }

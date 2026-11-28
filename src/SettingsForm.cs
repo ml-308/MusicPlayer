@@ -13,7 +13,7 @@ namespace MusicPlayer
         Theme T;
         TabControl tabs;
         ComboBox cboTheme, cboMode, cboEngine;
-        CheckBox chkScanStart, chkRemember, chkCover, chkTray, chkCache, chkRecursive, chkStopAfter;
+        CheckBox chkScanStart, chkRemember, chkCover, chkTray, chkCache, chkRecursive, chkStopAfter, chkUpdate;
         CheckBox chkLyrics, chkLyricsLock;
         CheckBox chkMiniAuto, chkMiniCorner;
         NumericUpDown numMiniIdle;
@@ -279,9 +279,10 @@ namespace MusicPlayer
             chkCover = AddCheck(p, "显示歌曲封面（按需读取，不影响扫描速度）", 16, 110, 570, s.ShowCover);
             chkTray = AddCheck(p, "点击关闭按钮时最小化到系统托盘", 16, 138, 570, s.MinimizeToTrayInstead);
             chkCache = AddCheck(p, "使用扫描缓存（第二次扫描明显更快）", 16, 166, 570, s.UseCache);
-            AddHint(p, "提示：扫描时只读取每个音乐文件的标签信息（几 KB），不会把整首音乐读入内存；播放时才按需读取。", 16, 202, 580, 48);
-            AddLabel(p, "界面字体", 16, 258, 120);
-            AddHint(p, "主题修改在重新打开程序后完全生效。", 150, 258, 440, 26);
+            chkUpdate = AddCheck(p, "启动后自动检查新版本（每 24 小时最多一次）", 16, 194, 570, s.CheckUpdateOnStart);
+            AddHint(p, "提示：扫描时只读取每个音乐文件的标签信息（几 KB），不会把整首音乐读入内存；播放时才按需读取。", 16, 228, 580, 48);
+            AddLabel(p, "界面字体", 16, 284, 120);
+            AddHint(p, "主题修改在重新打开程序后完全生效。", 150, 284, 440, 26);
             return p;
         }
 
@@ -492,11 +493,11 @@ namespace MusicPlayer
             TabPage p = NewPage("关于");
             Label l = new Label();
             l.Location = new Point(S(16), S(14));
-            l.Size = new Size(S(580), S(440));
+            l.Size = new Size(S(580), S(408));
             l.ForeColor = T.Text;
             l.BackColor = T.Panel;
             l.Text =
-                "轻音播放器  Light Music Player  1.0" + Environment.NewLine +
+                "轻音播放器  Light Music Player  v" + UpdateKit.UpdateCheck.CurrentVersion + Environment.NewLine +
                 Environment.NewLine +
                 "一个不需要安装、双击即用的本地音乐播放器。" + Environment.NewLine +
                 "· 读取整个文件夹的音乐信息（只读标签，不加载整首音频）" + Environment.NewLine +
@@ -518,6 +519,10 @@ namespace MusicPlayer
                 "  Delete      从列表移除" + Environment.NewLine +
                 "  回车        播放选中歌曲";
             p.Controls.Add(l);
+
+            FlatButton chk = AddPageButton(p, "检查更新", 16, 430, 96, true);
+            chk.Click += delegate(object o, EventArgs e) { UpdateKit.UpdatePrompt.CheckNow(this); };
+            AddHint(p, "也可以右键托盘图标 →「检查更新…」", 124, 432, 460, 26);
             return p;
         }
 
@@ -530,6 +535,7 @@ namespace MusicPlayer
             s.ShowCover = chkCover.Checked;
             s.MinimizeToTrayInstead = chkTray.Checked;
             s.UseCache = chkCache.Checked;
+            if (chkUpdate != null) s.CheckUpdateOnStart = chkUpdate.Checked;
 
             s.PlayMode = ModeFromIndex(cboMode.SelectedIndex);
             s.Volume = (int)numVolume.Value;

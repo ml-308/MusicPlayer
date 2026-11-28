@@ -1,0 +1,358 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+
+namespace MusicPlayer
+{
+    // ============ 歌单：数据操作与侧边栏导航（MainForm 分部类） ============
+    public partial class MainForm
+    {
+        void RefreshActivePaths()
+        {
+            PlaylistDef pd = settings.FindPlaylist(activePlaylistName);
+            if (pd == null)
+            {
+                activePaths = null;
+                return;
+            }
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < pd.Paths.Count; i++) set.Add(pd.Paths[i]);
+            activePaths = set;
+        }
+
+        void SelectPlaylist(string name)
+        {
+            activePlaylistName = name ?? "";
+            settings.ActivePlaylist = activePlaylistName;
+            RefreshActivePaths();
+            ApplyFilter();
+            MarkPlaylistNav();
+            settings.Save(configPath);
+            SetStatus(activePlaylistName.Length == 0 ? "正在显示全部歌曲" : "歌单：" + activePlaylistName);
+        }
+
+        void MarkPlaylistNav()
+        {
+            if (btnLibraryNav != null) btnLibraryNav.Selected = (activePlaylistName.Length == 0);
+            for (int i = 0; i < playlistButtons.Count; i++)
+            {
+                FlatButton b = playlistButtons[i];
+                b.Selected = string.Equals(Convert.ToString(b.Tag), activePlaylistName, StringComparison.Ordinal);
+                b.Invalidate();
+            }
+            if (btnLibraryNav != null) btnLibraryNav.Invalidate();
+        }
+
+        void RebuildPlaylistNav()
+        {
+            if (playlistPanel == null) return;
+            playlistPanel.SuspendLayout();
+            for (int i = 0; i < playlistButtons.Count; i++)
+            {
+                FlatButton old = playlistButtons[i];
+                playlistPanel.Controls.Remove(old);
+                old.Dispose();
+            }
+            playlistButtons.Clear();
+
+            for (int i = 0; i < settings.Playlists.Count; i++)
+            {
+                PlaylistDef pd = settings.Playlists[i];
+                FlatButton b = new FlatButton(T);
+                b.Glyph = Glyphs.Library;
+                b.Text = pd.Name;
+                b.Font = T.BaseFont;
+                b.LeftAlign = true;
+                b.Ghost = true;
+                b.Radius = 8;
+                b.Tag = pd.Name;
+                b.Selected = string.Equals(pd.Name, activePlaylistName, StringComparison.Ordinal);
+                b.Click += delegate(object s, EventArgs e) { SelectPlaylist(Convert.ToString(((Control)s).Tag)); };
+                b.MouseUp += delegate(object s, MouseEventArgs e)
+                {
+                    if (e.Button == MouseButtons.Right) ShowPlaylistMenu((Control)s, Convert.ToString(((Control)s).Tag));
+                };
+                if (tips != null) tips.SetToolTip(b, pd.Name + "（" + pd.Paths.Count + " 首）· 右键更多");
+                playlistPanel.Controls.Add(b);
+                playlistButtons.Add(b);
+            }
+            playlistPanel.ResumeLayout();
+            LayoutPlaylistNav();
+            MarkPlaylistNav();
+        }
+
+        void LayoutPlaylistNav()
+        {
+            if (playlistPanel == null || sidebar == null) return;
+            int pad = S(12);
+            int rowH = S(32);
+            int gap = S(2);
+            int w = compactSidebar ? S(40) : Math.Max(S(60), sidebar.Width - pad * 2);
+            int x = compactSidebar ? Math.Max(0, (sidebar.Width - w) / 2) : pad;
+            int y = 0;
+            int scroll = playlistPanel.AutoScrollPosition.Y;
+            for (int i = 0; i < playlistButtons.Count; i++)
+            {
+                FlatButton b = playlistButtons[i];
+                b.ShowText = !compactSidebar;
+                b.Size = new Size(w, rowH);
+                b.Location = new Point(x, y + scroll);
+                y += rowH + gap;
+            }
+            playlistPanel.AutoScrollMinSize = new Size(0, Math.Max(0, y));
+        }
+
+        // ---------------- 歌单菜单与增删改 ----------------
+        void ShowPlaylistMenu(Control anchor, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            ContextMenuStrip m = new ContextMenuStrip();
+            m.BackColor = T.Panel;
+            m.ForeColor = T.Text;
+            m.Font = T.BaseFont;
+            m.Items.Add("用当前列表更新此歌单", null, delegate(object s, EventArgs e) { ReplacePlaylistWithView(name); });
+            m.Items.Add("把选中歌曲加入此歌单", null, delegate(object s, EventArgs e) { AddSelectedToPlaylist(name); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("重命名…", null, delegate(object s, EventArgs e) { RenamePlaylist(name); });
+            m.Items.Add("删除歌单", null, delegate(object s, EventArgs e) { DeletePlaylist(name); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("导出为 m3u…", null, delegate(object s, EventArgs e) { ExportPlaylistByName(name); });
+            m.Closed += delegate { try { m.Dispose(); } catch { } };
+            m.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        void NewPlaylist()
+        {
+            string name = PromptBox.Show(this, T, "新建歌单", "歌单名称", "我的歌单 " + (settings.Playlists.Count + 1));
+            if (name == null) return;
+            name = name.Trim();
+            if (name.Length == 0) { SetStatus("歌单名称不能为空"); return; }
+            if (settings.FindPlaylist(name) != null) { SetStatus("已有同名歌单：" + name); return; }
+
+            PlaylistDef pd = new PlaylistDef(name);
+            AddSelectedPaths(pd);
+            settings.Playlists.Add(pd);
+            settings.Save(configPath);
+            RebuildPlaylistNav();
+            SelectPlaylist(name);
+            SetStatus(pd.Paths.Count > 0
+                ? string.Format("已创建歌单「{0}」，并加入 {1} 首", name, pd.Paths.Count)
+                : "已创建歌单「" + name + "」，可在列表右键「添加到歌单」加入歌曲");
+        }
+
+        void AddSelectedPaths(PlaylistDef pd)
+        {
+            if (pd == null || list == null) return;
+            HashSet<string> have = new HashSet<string>(pd.Paths, StringComparer.OrdinalIgnoreCase);
+            foreach (int i in list.SelectedIndices)
+            {
+                if (i < 0 || i >= view.Count) continue;
+                string p = view[i].Path;
+                if (have.Add(p)) pd.Paths.Add(p);
+            }
+        }
+
+        void BuildAddToPlaylistMenu(ToolStripMenuItem parent)
+        {
+            parent.DropDownItems.Clear();
+            for (int i = 0; i < settings.Playlists.Count; i++)
+            {
+                string name = settings.Playlists[i].Name;
+                int count = settings.Playlists[i].Paths.Count;
+                parent.DropDownItems.Add(name + "（" + count + "）", null,
+                    delegate(object s, EventArgs e) { AddSelectedToPlaylist(name); });
+            }
+            if (settings.Playlists.Count > 0) parent.DropDownItems.Add(new ToolStripSeparator());
+            parent.DropDownItems.Add("新建歌单…", null, delegate(object s, EventArgs e) { NewPlaylist(); });
+        }
+
+        void AddSelectedToPlaylist(string name)
+        {
+            PlaylistDef pd = settings.FindPlaylist(name);
+            if (pd == null) return;
+            int before = pd.Paths.Count;
+            AddSelectedPaths(pd);
+            int added = pd.Paths.Count - before;
+            if (added <= 0) { SetStatus("所选歌曲已经在歌单「" + name + "」里了"); return; }
+            settings.Save(configPath);
+            RebuildPlaylistNav();
+            if (string.Equals(activePlaylistName, name, StringComparison.Ordinal))
+            {
+                RefreshActivePaths();
+                ApplyFilter();
+            }
+            SetStatus(string.Format("已把 {0} 首加入歌单「{1}」", added, name));
+        }
+
+        void RemoveSelectedFromPlaylist()
+        {
+            PlaylistDef pd = settings.FindPlaylist(activePlaylistName);
+            if (pd == null) return;
+            HashSet<string> kill = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int i in list.SelectedIndices)
+                if (i >= 0 && i < view.Count) kill.Add(view[i].Path);
+            if (kill.Count == 0) return;
+            int n = pd.Paths.RemoveAll(delegate(string p) { return kill.Contains(p); });
+            if (n <= 0) return;
+            settings.Save(configPath);
+            RebuildPlaylistNav();
+            RefreshActivePaths();
+            ApplyFilter();
+            SetStatus(string.Format("已从歌单「{0}」移除 {1} 首（文件仍在磁盘上）", pd.Name, n));
+        }
+
+        void ReplacePlaylistWithView(string name)
+        {
+            PlaylistDef pd = settings.FindPlaylist(name);
+            if (pd == null) return;
+            if (MessageBox.Show(this, "用当前列表（" + view.Count + " 首）替换歌单「" + name + "」的内容？", "更新歌单",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            List<string> ps = new List<string>();
+            for (int i = 0; i < view.Count; i++) ps.Add(view[i].Path);
+            pd.Paths = ps;
+            settings.Save(configPath);
+            RebuildPlaylistNav();
+            if (string.Equals(activePlaylistName, name, StringComparison.Ordinal))
+            {
+                RefreshActivePaths();
+                ApplyFilter();
+            }
+            SetStatus("已用当前列表更新歌单「" + name + "」");
+        }
+
+        void RenamePlaylist(string name)
+        {
+            PlaylistDef pd = settings.FindPlaylist(name);
+            if (pd == null) return;
+            string nn = PromptBox.Show(this, T, "重命名歌单", "新的名称", pd.Name);
+            if (nn == null) return;
+            nn = nn.Trim();
+            if (nn.Length == 0 || string.Equals(nn, pd.Name, StringComparison.Ordinal)) return;
+            if (settings.FindPlaylist(nn) != null) { SetStatus("已有同名歌单：" + nn); return; }
+            pd.Name = nn;
+            if (string.Equals(activePlaylistName, name, StringComparison.Ordinal)) activePlaylistName = nn;
+            settings.ActivePlaylist = activePlaylistName;
+            settings.Save(configPath);
+            RebuildPlaylistNav();
+            UpdateStatus();
+            SetStatus("歌单已重命名：" + nn);
+        }
+
+        void DeletePlaylist(string name)
+        {
+            PlaylistDef pd = settings.FindPlaylist(name);
+            if (pd == null) return;
+            if (MessageBox.Show(this, "删除歌单「" + name + "」？（不会删除音乐文件）", "删除歌单",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            settings.Playlists.Remove(pd);
+            if (string.Equals(activePlaylistName, name, StringComparison.Ordinal)) activePlaylistName = "";
+            settings.ActivePlaylist = activePlaylistName;
+            settings.Save(configPath);
+            RefreshActivePaths();
+            RebuildPlaylistNav();
+            ApplyFilter();
+            SetStatus("已删除歌单：" + name);
+        }
+
+        List<Track> TracksForPlaylist(PlaylistDef pd)
+        {
+            List<Track> res = new List<Track>();
+            if (pd == null) return res;
+            Dictionary<string, Track> map = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < allTracks.Count; i++) map[allTracks[i].Path] = allTracks[i];
+            for (int i = 0; i < pd.Paths.Count; i++)
+            {
+                Track t;
+                if (map.TryGetValue(pd.Paths[i], out t)) res.Add(t);
+            }
+            return res;
+        }
+
+        void ExportPlaylistByName(string name)
+        {
+            PlaylistDef pd = settings.FindPlaylist(name);
+            if (pd == null) return;
+            List<Track> tracks = TracksForPlaylist(pd);
+            if (tracks.Count == 0) { SetStatus("歌单「" + name + "」里没有可导出的歌曲"); return; }
+            SaveFileDialog d = new SaveFileDialog();
+            d.Filter = "播放列表 (*.m3u)|*.m3u";
+            d.FileName = SafeFileName(name) + ".m3u";
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            Playlist.ExportM3U(d.FileName, tracks);
+            SetStatus("已导出歌单：" + d.FileName);
+        }
+
+        static string SafeFileName(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "playlist";
+            StringBuilder sb = new StringBuilder();
+            char[] bad = Path.GetInvalidFileNameChars();
+            foreach (char c in s) sb.Append(Array.IndexOf(bad, c) >= 0 ? '_' : c);
+            string r = sb.ToString().Trim();
+            return r.Length == 0 ? "playlist" : r;
+        }
+    }
+
+    // ============ 简单的单行输入框（新建 / 重命名歌单用） ============
+    public class PromptBox : Form
+    {
+        TextBox box;
+
+        PromptBox(Theme t, string title, string label, string initial)
+        {
+            Text = title;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(380, 152);
+            BackColor = t.Panel;
+            ForeColor = t.Text;
+            Font = t.BaseFont;
+            AutoScaleMode = AutoScaleMode.None;
+
+            Label l = new Label();
+            l.Text = label;
+            l.ForeColor = t.SubText;
+            l.BackColor = t.Panel;
+            l.SetBounds(16, 16, 348, 22);
+            Controls.Add(l);
+
+            box = new TextBox();
+            box.Text = initial ?? "";
+            box.BorderStyle = BorderStyle.FixedSingle;
+            box.BackColor = t.InputBack;
+            box.ForeColor = t.Text;
+            box.Font = t.BaseFont;
+            box.SetBounds(16, 44, 348, 26);
+            Controls.Add(box);
+
+            FlatButton ok = new FlatButton(t);
+            ok.Text = "确定";
+            ok.IsAccent = true;
+            ok.SetBounds(196, 96, 80, 32);
+            ok.Click += delegate { DialogResult = DialogResult.OK; };
+            Controls.Add(ok);
+
+            FlatButton cancel = new FlatButton(t);
+            cancel.Text = "取消";
+            cancel.SetBounds(284, 96, 80, 32);
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
+            Controls.Add(cancel);
+
+            AcceptButton = ok;
+            CancelButton = cancel;
+            box.SelectAll();
+        }
+
+        public static string Show(IWin32Window owner, Theme t, string title, string label, string initial)
+        {
+            using (PromptBox f = new PromptBox(t, title, label, initial))
+                return f.ShowDialog(owner) == DialogResult.OK ? f.box.Text : null;
+        }
+    }
+}

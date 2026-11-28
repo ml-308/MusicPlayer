@@ -229,9 +229,22 @@ namespace MusicPlayer
         }
     }
 
+    // ============ 歌单（用户自建，一组本地歌曲路径） ============
+    public class PlaylistDef
+    {
+        public string Name = "";
+        public List<string> Paths = new List<string>();
+
+        public PlaylistDef() { }
+        public PlaylistDef(string name) { Name = name; }
+    }
+
     // ============ 设置 ============
     public class Settings
     {
+        public List<PlaylistDef> Playlists = new List<PlaylistDef>();
+        public string ActivePlaylist = "";         // 空 = 全部歌曲
+        public bool CheckUpdateOnStart = true;     // 启动后自动检查新版本
         public List<string> Folders = new List<string>();
         public List<string> ExcludeDirs = new List<string>();
         public List<string> Extensions = DefaultExtensions();
@@ -320,9 +333,52 @@ namespace MusicPlayer
                 s.LastTrack = Json.GetStr(d, "lastTrack", "");
                 s.LastPositionMs = Json.GetLong(d, "lastPos", 0);
                 s.LastPlaylist = Json.GetStrList(d, "lastPlaylist");
+                s.Playlists = LoadPlaylists(d);
+                s.ActivePlaylist = Json.GetStr(d, "activePlaylist", "");
+                s.CheckUpdateOnStart = Json.GetBool(d, "checkUpdate", true);
             }
             catch { }
             return s;
+        }
+
+        static List<PlaylistDef> LoadPlaylists(Dictionary<string, object> d)
+        {
+            List<PlaylistDef> res = new List<PlaylistDef>();
+            if (d == null || !d.ContainsKey("playlists")) return res;
+            List<object> arr = d["playlists"] as List<object>;
+            if (arr == null) return res;
+            foreach (object o in arr)
+            {
+                Dictionary<string, object> od = Json.AsObj(o);
+                if (od == null) continue;
+                PlaylistDef p = new PlaylistDef();
+                p.Name = Json.GetStr(od, "name", "");
+                p.Paths = Json.GetStrList(od, "tracks");
+                if (p.Name.Length > 0) res.Add(p);
+            }
+            return res;
+        }
+
+        static List<object> PlaylistsToJson(List<PlaylistDef> list)
+        {
+            List<object> arr = new List<object>();
+            if (list == null) return arr;
+            foreach (PlaylistDef p in list)
+            {
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["name"] = p.Name;
+                d["tracks"] = p.Paths;
+                arr.Add(d);
+            }
+            return arr;
+        }
+
+        public PlaylistDef FindPlaylist(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            foreach (PlaylistDef p in Playlists)
+                if (string.Equals(p.Name, name, StringComparison.Ordinal)) return p;
+            return null;
         }
 
         public void Save(string file)
@@ -367,6 +423,9 @@ namespace MusicPlayer
                 d["lastTrack"] = LastTrack;
                 d["lastPos"] = LastPositionMs;
                 d["lastPlaylist"] = LastPlaylist;
+                d["playlists"] = PlaylistsToJson(Playlists);
+                d["activePlaylist"] = ActivePlaylist;
+                d["checkUpdate"] = CheckUpdateOnStart;
                 string dir = Path.GetDirectoryName(file);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllText(file, Json.Encode(d), new UTF8Encoding(true));

@@ -14,6 +14,7 @@ namespace MusicPlayer
         public string Genre = "";
         public int Year;
         public int TrackNo;
+        public int TrackTotal;
         public int DiscNo;
         public double Duration;
         public int Bitrate;
@@ -199,9 +200,22 @@ namespace MusicPlayer
                 if (ver >= 3)
                 {
                     byte f2 = tag[ds - 1];
-                    if ((f2 & 0x02) != 0) continue;      // 已压缩，跳过
-                    if ((f2 & 0x01) != 0 && ver == 4) { } // 数据长度指示，忽略
-                    if ((f2 & 0x01) != 0 && ver == 3) continue;
+                    if (ver == 4)
+                    {
+                        // v2.4 帧标志：0x40 分组 / 0x08 压缩 / 0x04 加密 / 0x02 非同步 / 0x01 数据长度
+                        if ((f2 & 0x08) != 0 || (f2 & 0x04) != 0) continue;
+                        int skip = 0;
+                        if ((f2 & 0x40) != 0) skip += 1;
+                        if ((f2 & 0x01) != 0) skip += 4;
+                        data = SkipBytes(data, skip);
+                        if ((f2 & 0x02) != 0) data = DeUnsync(data);
+                    }
+                    else
+                    {
+                        // v2.3 帧标志：0x80 压缩 / 0x40 加密 / 0x20 分组
+                        if ((f2 & 0x80) != 0 || (f2 & 0x40) != 0) continue;
+                        if ((f2 & 0x20) != 0) data = SkipBytes(data, 1);
+                    }
                 }
 
                 string key = id;
@@ -212,8 +226,8 @@ namespace MusicPlayer
                 else if (key == "TCON" || key == "TCO") t.Genre = CleanGenre(Clean(DecodeText(data, 0, out di)));
                 else if (key == "TYER" || key == "TYE") { int y; int.TryParse(Clean(DecodeText(data, 0, out di)), out y); if (y > 0) t.Year = y; }
                 else if (key == "TDRC") { string v = Clean(DecodeText(data, 0, out di)); if (v.Length >= 4) { int y; int.TryParse(v.Substring(0, 4), out y); if (y > 0) t.Year = y; } }
-                else if (key == "TRCK" || key == "TRK") { string v = Clean(DecodeText(data, 0, out di)); int a = v.IndexOf('/'); if (a >= 0) v = v.Substring(0, a); int n; int.TryParse(v.Trim(), out n); t.TrackNo = n; }
-                else if (key == "TPOS") { string v = Clean(DecodeText(data, 0, out di)); int a = v.IndexOf('/'); if (a >= 0) v = v.Substring(0, a); int n; int.TryParse(v.Trim(), out n); t.DiscNo = n; }
+                else if (key == "TRCK" || key == "TRK") { ParsePair(Clean(DecodeText(data, 0, out di)), out t.TrackNo, out t.TrackTotal); }
+                else if (key == "TPOS") { int total; ParsePair(Clean(DecodeText(data, 0, out di)), out t.DiscNo, out total); }
                 else if (key == "USLT" || key == "ULT")
                 {
                     if (t.Lyrics.Length == 0) t.Lyrics = ParseUslt(data);
@@ -274,6 +288,29 @@ namespace MusicPlayer
             return e + 1;
         }
 
+        // 解析 "3/12" 这类「编号/总数」
+        static void ParsePair(string v, out int number, out int total)
+        {
+            number = 0; total = 0;
+            if (string.IsNullOrEmpty(v)) return;
+            int a = v.IndexOf('/');
+            if (a >= 0)
+            {
+                int.TryParse(v.Substring(0, a).Trim(), out number);
+                int.TryParse(v.Substring(a + 1).Trim(), out total);
+            }
+            else int.TryParse(v.Trim(), out number);
+        }
+
+        static byte[] SkipBytes(byte[] d, int n)
+        {
+            if (n <= 0) return d;
+            if (n >= d.Length) return new byte[0];
+            byte[] r = new byte[d.Length - n];
+            Array.Copy(d, n, r, 0, r.Length);
+            return r;
+        }
+
         static string CleanGenre(string g)
         {
             if (g == null) return "";
@@ -314,12 +351,17 @@ namespace MusicPlayer
                 if (size > 0 && size < 32 * 1024 * 1024)
                 {
                     byte[] tag = ReadAt(fs, 10, size);
-                    if (wholeUnsync && ver < 4) tag = DeUnsync(tag);
+                    if (wholeUnsync) tag = DeUnsync(tag);
                     ParseId3v2(tag, t, true);
                 }
                 audioStart = 10 + size;
             }
-            if (t.Title == "" && t.Artist == "") ParseId3v1(fs, t);
+            // ID3 没写到的字段，再尝试尾部 APEv2 / ID3v1
+            if (t.Title == "" || t.Artist == "" || t.Album == "")
+            {
+                ParseApe(fs, t);
+                ParseId3v1(fs, t);
+            }
 
             // 解析第一个有效帧
             byte[] buf = ReadAt(fs, audioStart, 65536);
@@ -502,8 +544,9 @@ namespace MusicPlayer
                     else if (k == "LYRICS" || k == "UNSYNCEDLYRICS" || k == "SYNCEDLYRICS") { if (t.Lyrics.Length == 0) t.Lyrics = v; }
                     else if (k == "GENRE") t.Genre = v;
                     else if (k == "DATE") { int y; int.TryParse(v.Length >= 4 ? v.Substring(0, 4) : v, out y); if (y > 0) t.Year = y; }
-                    else if (k == "TRACKNUMBER") { int n; int.TryParse(v, out n); t.TrackNo = n; }
-                    else if (k == "DISCNUMBER") { int n; int.TryParse(v, out n); t.DiscNo = n; }
+                    else if (k == "TRACKNUMBER") { int tot; ParsePair(v, out t.TrackNo, out tot); if (tot > 0) t.TrackTotal = tot; }
+                    else if (k == "TRACKTOTAL" || k == "TOTALTRACKS") { int n; int.TryParse(v, out n); if (n > 0) t.TrackTotal = n; }
+                    else if (k == "DISCNUMBER") { int tot; ParsePair(v, out t.DiscNo, out tot); }
                 }
             }
             catch { }
@@ -713,6 +756,7 @@ namespace MusicPlayer
                             else if (key == "trkn")
                             {
                                 if (b.Length >= payload + 4) t.TrackNo = Be16(b, payload + 2);
+                                if (b.Length >= payload + 6) t.TrackTotal = Be16(b, payload + 4);
                             }
                             else if (key == "disk")
                             {
@@ -983,40 +1027,70 @@ namespace MusicPlayer
             return v;
         }
 
-        // ---------------- APE / WavPack（尾部 APEv2 标签） ----------------
+        // ---------------- APE / WavPack 尾部 APEv2 标签 ----------------
         static void ParseApe(Stream fs, TagInfo t)
         {
             long flen = fs.Length;
-            long start = Math.Max(0, flen - 128);
-            byte[] tail = ReadAt(fs, start, (int)(flen - start));
-            int fp = -1;
-            for (int i = tail.Length - 32; i >= 0; i--)
+            if (flen < 64) { ParseId3v1(fs, t); return; }
+            // APEv2 标签可能在文件最末尾，也可能后面还跟着 128 字节 ID3v1
+            byte[] footer = ReadAt(fs, flen - 32, 32);
+            long tagEnd = flen;
+            if (footer.Length < 32 || !Match(footer, 0, "APETAGEX"))
             {
-                if (Match(tail, i, "APETAGEX")) { fp = i; break; }
+                if (flen >= 160)
+                {
+                    footer = ReadAt(fs, flen - 160, 32);
+                    if (footer.Length == 32 && Match(footer, 0, "APETAGEX")) tagEnd = flen - 128;
+                    else { ParseId3v1(fs, t); return; }
+                }
+                else { ParseId3v1(fs, t); return; }
             }
-            if (fp < 0) { ParseId3v1(fs, t); return; }
-            int itemCount = Le32(tail, fp + 12);
-            int tagSize = Le32(tail, fp + 8);
-            long tagStart = start + fp - (tagSize - 32);
+
+            int itemCount = Le32(footer, 12);
+            int tagSize = Le32(footer, 8);
+            if (itemCount <= 0 || tagSize < 32 || tagSize > 32 * 1024 * 1024) return;
+            long tagStart = tagEnd - tagSize;
+            if (tagStart < 0) return;
             byte[] tag = ReadAt(fs, tagStart, tagSize);
             int q = 0;
             for (int i = 0; i < itemCount && q + 8 < tag.Length; i++)
             {
                 int vlen = Le32(tag, q); q += 4;
                 int flags = Le32(tag, q); q += 4;
+                if (vlen < 0) break;
                 int kend = q;
                 while (kend < tag.Length && tag[kend] != 0) kend++;
                 string key = Ascii(tag, q, kend - q);
                 q = kend + 1;
-                if (vlen < 0 || q + vlen > tag.Length) break;
-                string val = Utf8(tag, q, vlen);
+                if (q + vlen > tag.Length) break;
+
+                if ((key == "Cover Art (Front)" || key == "Cover Art (Back)") && t.Cover == null && vlen > 3)
+                {
+                    int zero = q;
+                    while (zero < q + vlen && tag[zero] != 0) zero++;
+                    int off2 = zero + 1;
+                    int clen = q + vlen - off2;
+                    if (clen > 0)
+                    {
+                        t.Cover = new byte[clen];
+                        Array.Copy(tag, off2, t.Cover, 0, clen);
+                        if (t.CoverMime.Length == 0) t.CoverMime = "image/jpeg";
+                    }
+                }
+                else if ((flags & 2) == 0)
+                {
+                    string val = Utf8(tag, q, vlen);
+                    if (key == "Title") { if (t.Title.Length == 0) t.Title = val.Trim(); }
+                    else if (key == "Artist") { if (t.Artist.Length == 0) t.Artist = val.Trim(); }
+                    else if (key == "Album") { if (t.Album.Length == 0) t.Album = val.Trim(); }
+                    else if (key == "Album Artist" || key == "AlbumArtist") { if (t.AlbumArtist.Length == 0) t.AlbumArtist = val.Trim(); }
+                    else if (key == "Genre") { if (t.Genre.Length == 0) t.Genre = CleanGenre(val.Trim()); }
+                    else if (key == "Year" || key == "Date") { if (t.Year == 0) { int y; int.TryParse(val.Length >= 4 ? val.Substring(0, 4) : val, out y); if (y > 0) t.Year = y; } }
+                    else if (key == "Track") { if (t.TrackNo == 0 && t.TrackTotal == 0) ParsePair(val, out t.TrackNo, out t.TrackTotal); }
+                    else if (key == "Disc") { if (t.DiscNo == 0) { int total; ParsePair(val, out t.DiscNo, out total); } }
+                    else if (key == "Lyrics") { if (t.Lyrics.Length == 0) t.Lyrics = val; }
+                }
                 q += vlen;
-                if (key == "Title") t.Title = val;
-                else if (key == "Artist") t.Artist = val;
-                else if (key == "Album") t.Album = val;
-                else if (key == "Genre") t.Genre = val;
-                else if (key == "Year") { int y; int.TryParse(val.Length >= 4 ? val.Substring(0, 4) : val, out y); if (y > 0) t.Year = y; }
-                else if (key == "Track") { int n; int.TryParse(val, out n); t.TrackNo = n; }
             }
         }
     }

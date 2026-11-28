@@ -40,12 +40,20 @@ namespace MusicPlayer
     public static class LyricLoader
     {
         static Dictionary<string, Lyrics> cache = new Dictionary<string, Lyrics>(StringComparer.OrdinalIgnoreCase);
+        // 目录歌词索引：同一文件夹只列一次 .lrc，目录内容变化后自动失效
+        static Dictionary<string, string[]> dirCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        static Dictionary<string, DateTime> dirCacheTime = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         static readonly Regex TimeTag = new Regex(@"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]", RegexOptions.Compiled);
         static readonly Regex MetaTag = new Regex(@"^\[(ti|ar|al|by|offset|length|re|ve|au|tool):(.*)\]$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly Regex WordTag = new Regex(@"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>", RegexOptions.Compiled);
 
-        public static void ClearCache() { cache.Clear(); }
+        public static void ClearCache()
+        {
+            cache.Clear();
+            dirCache.Clear();
+            dirCacheTime.Clear();
+        }
 
         public static Lyrics ForTrack(Track t)
         {
@@ -78,6 +86,45 @@ namespace MusicPlayer
             return Lyrics.Empty;
         }
 
+        static string[] LrcFilesIn(string dir)
+        {
+            try
+            {
+                DateTime wt = Directory.GetLastWriteTimeUtc(dir);
+                string[] files;
+                DateTime stamp;
+                if (dirCache.TryGetValue(dir, out files) && dirCacheTime.TryGetValue(dir, out stamp) && stamp == wt)
+                    return files;
+                files = Directory.GetFiles(dir, "*.lrc");
+                if (files.Length == 0)
+                {
+                    // 某些文件系统区分扩展名大小写
+                    List<string> all = new List<string>();
+                    foreach (string f in Directory.GetFiles(dir))
+                        if (string.Equals(Path.GetExtension(f), ".lrc", StringComparison.OrdinalIgnoreCase)) all.Add(f);
+                    files = all.ToArray();
+                }
+                dirCache[dir] = files;
+                dirCacheTime[dir] = wt;
+                return files;
+            }
+            catch { return new string[0]; }
+        }
+
+        // 去掉空格、标点与开头的音轨号并统一小写，便于宽松匹配同名歌词
+        static string NormalizeName(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder(s.Length);
+            foreach (char c in s)
+                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+            string r = sb.ToString();
+            int i = 0;
+            while (i < r.Length && char.IsDigit(r[i])) i++;
+            if (i > 0 && i < r.Length) r = r.Substring(i);
+            return r;
+        }
+
         static string FindLrcFile(string audioPath, string title, string artist)
         {
             try
@@ -85,25 +132,41 @@ namespace MusicPlayer
                 if (string.IsNullOrEmpty(audioPath)) return null;
                 string dir = Path.GetDirectoryName(audioPath);
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
+                string[] files = LrcFilesIn(dir);
+                if (files.Length == 0) return null;
+
                 string baseName = Path.GetFileNameWithoutExtension(audioPath);
-                List<string> names = new List<string>();
-                names.Add(baseName + ".lrc");
-                names.Add(baseName + ".LRC");
-                names.Add(baseName + ".Lrc");
+                string want = NormalizeName(baseName);
+
+                // 1) 与音频文件同名
+                foreach (string f in files)
+                    if (NormalizeName(Path.GetFileNameWithoutExtension(f)) == want) return f;
+
+                // 2) 标题 / 艺术家 - 标题 / 标题 - 艺术家
+                List<string> cands = new List<string>();
                 if (!string.IsNullOrEmpty(title))
                 {
-                    names.Add(title + ".lrc");
-                    if (!string.IsNullOrEmpty(artist)) names.Add(artist + " - " + title + ".lrc");
+                    cands.Add(NormalizeName(title));
+                    if (!string.IsNullOrEmpty(artist))
+                    {
+                        cands.Add(NormalizeName(artist + " - " + title));
+                        cands.Add(NormalizeName(artist + "-" + title));
+                        cands.Add(NormalizeName(title + " - " + artist));
+                    }
                 }
-                foreach (string n in names)
+                foreach (string c in cands)
                 {
-                    string p = Path.Combine(dir, n);
-                    if (File.Exists(p)) return p;
+                    if (c.Length == 0) continue;
+                    foreach (string f in files)
+                        if (NormalizeName(Path.GetFileNameWithoutExtension(f)) == c) return f;
                 }
-                // 忽略大小写再找一遍（某些文件系统区分大小写）
-                string target = baseName + ".lrc";
-                foreach (string f in Directory.GetFiles(dir, "*.lrc"))
-                    if (string.Equals(Path.GetFileName(f), target, StringComparison.OrdinalIgnoreCase)) return f;
+
+                // 3) 文件夹里只有一份歌词时，名称相关就直接使用
+                if (files.Length == 1 && want.Length > 0)
+                {
+                    string only = NormalizeName(Path.GetFileNameWithoutExtension(files[0]));
+                    if (only.Length >= 2 && (only.StartsWith(want) || want.StartsWith(only))) return files[0];
+                }
             }
             catch { }
             return null;
