@@ -1820,14 +1820,25 @@ namespace MusicPlayer
                 string posText = Library.FormatDuration(pos / 1000.0);
                 if (lblPos.Text != posText) lblPos.Text = posText;
 
-                // 时长未知的歌曲，播放后补全列表信息
-                if (playingTrack != null && playingTrack.Duration <= 0 && dur > 1000)
+                // 时长未知或与引擎报告值差异过大（标签解析偏差）时，以引擎为准修正
+                if (playingTrack != null && dur > 1000)
                 {
-                    playingTrack.Duration = dur / 1000.0;
-                    statsDirty = true;
-                    list.Invalidate();
+                    double engineSec = dur / 1000.0;
+                    double metaSec = playingTrack.Duration;
+                    bool missing = metaSec <= 0;
+                    bool wrong = !missing && Math.Abs(metaSec - engineSec) > Math.Max(2.0, metaSec * 0.05);
+                    if (missing || wrong)
+                    {
+                        playingTrack.Duration = engineSec;
+                        statsDirty = true;
+                        list.Invalidate();
+                        if (lblDur.Text == "--:--" || wrong) lblDur.Text = Library.FormatDuration(engineSec);
+                    }
                 }
-                if (lblDur.Text == "--:--" && dur > 0) lblDur.Text = Library.FormatDuration(dur / 1000.0);
+                else if (lblDur.Text == "--:--" && dur > 0)
+                {
+                    lblDur.Text = Library.FormatDuration(dur / 1000.0);
+                }
             }
 
             UpdateStatus();
@@ -2205,7 +2216,7 @@ namespace MusicPlayer
                 string newLibFile = settings.ResolveLibraryFile();
                 if (!string.Equals(newLibFile, oldLibraryFile, StringComparison.OrdinalIgnoreCase))
                 {
-                    List<string> existing = LibraryStore.Load(newLibFile);
+                    List<LibraryEntry> existing = LibraryStore.Load(newLibFile);
                     if (existing.Count > 0) RestoreLibraryFrom(existing);
                     else SaveLibraryNow();
                 }
@@ -2621,45 +2632,61 @@ namespace MusicPlayer
             catch { }
         }
 
-        // 把「全部歌曲」的路径写入曲库文件（位置可在 设置 → 常规 自定义）
+        // 把「全部歌曲」写入曲库文件（含 SHA256，位置可在 设置 → 常规 自定义）
         void SaveLibraryNow()
         {
             try
             {
-                List<string> paths = new List<string>(allTracks.Count);
-                for (int i = 0; i < allTracks.Count; i++) paths.Add(allTracks[i].Path);
-                LibraryStore.Save(settings.ResolveLibraryFile(), paths);
+                List<LibraryEntry> list = new List<LibraryEntry>(allTracks.Count);
+                for (int i = 0; i < allTracks.Count; i++)
+                {
+                    Track t = allTracks[i];
+                    if (t == null || string.IsNullOrEmpty(t.Path)) continue;
+                    LibraryEntry e = new LibraryEntry(t.Path);
+                    e.Hash = t.Hash ?? "";
+                    e.Size = t.Size;
+                    e.MTime = t.MTime;
+                    list.Add(e);
+                }
+                LibraryStore.Save(settings.ResolveLibraryFile(), list);
             }
             catch { }
         }
 
         // 读取曲库文件；旧版本存在 config.json 的 lastPlaylist 会被迁移过来
-        List<string> LoadLibraryPaths()
+        List<LibraryEntry> LoadLibraryPaths()
         {
-            List<string> paths = new List<string>();
-            try { paths = LibraryStore.Load(settings.ResolveLibraryFile()); }
+            List<LibraryEntry> entries = new List<LibraryEntry>();
+            try { entries = LibraryStore.Load(settings.ResolveLibraryFile()); }
             catch { }
-            if (paths.Count == 0 && settings.LastPlaylist.Count > 0)
+            if (entries.Count == 0 && settings.LastPlaylist.Count > 0)
             {
-                paths = new List<string>(settings.LastPlaylist);
+                for (int i = 0; i < settings.LastPlaylist.Count; i++)
+                    entries.Add(new LibraryEntry(settings.LastPlaylist[i]));
                 try
                 {
-                    LibraryStore.Save(settings.ResolveLibraryFile(), paths);
+                    LibraryStore.Save(settings.ResolveLibraryFile(), entries);
                     settings.LastPlaylist = new List<string>();
                     settings.Save(configPath);
                 }
                 catch { }
             }
-            return paths;
+            return entries;
         }
 
         // 恢复上次播放列表：读标签放到后台线程，窗口先出来，启动不再卡住
         void RestoreState()
         {
             if (!settings.RememberState) return;
-            List<string> saved = LoadLibraryPaths();
+            List<LibraryEntry> saved = LoadLibraryPaths();
             if (saved.Count == 0) return;
-            string[] paths = saved.ToArray();
+            // 保留旧文件里记录的 SHA256，重扫描时可直接复用
+            Dictionary<string, string> savedHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < saved.Count; i++)
+                if (!string.IsNullOrEmpty(saved[i].Hash)) savedHash[saved[i].Path] = saved[i].Hash;
+            string[] paths = new string[saved.Count];
+            for (int i = 0; i < saved.Count; i++) paths[i] = saved[i].Path;
+
             bool useCache = settings.UseCache;
             restorePending = true;
             UpdateEmptyState();
@@ -2692,6 +2719,8 @@ namespace MusicPlayer
                         catch { continue; }
                         Track t = Library.MakeTrack(p);
                         Library.FillTags(t, useCache ? cache : null, settings);
+                        string sh;
+                        if (savedHash.TryGetValue(p, out sh)) t.Hash = sh;
                         batch.Add(t);
                     }
                 }
@@ -2716,10 +2745,16 @@ namespace MusicPlayer
         }
 
         // 换曲库文件位置时：用新文件里的列表替换当前曲库（后台读标签，界面不卡）
-        void RestoreLibraryFrom(List<string> paths)
+        void RestoreLibraryFrom(List<LibraryEntry> entries)
         {
-            if (paths == null || paths.Count == 0) return;
-            string[] arr = paths.ToArray();
+            if (entries == null || entries.Count == 0) return;
+            string[] arr = new string[entries.Count];
+            Dictionary<string, string> hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                arr[i] = entries[i].Path;
+                if (!string.IsNullOrEmpty(entries[i].Hash)) hashes[entries[i].Path] = entries[i].Hash;
+            }
             bool useCache = settings.UseCache;
             restorePending = true;
             UpdateEmptyState();
@@ -2739,6 +2774,8 @@ namespace MusicPlayer
                         catch { continue; }
                         Track t = Library.MakeTrack(p);
                         Library.FillTags(t, useCache ? cache : null, settings);
+                        string hh;
+                        if (hashes.TryGetValue(p, out hh)) t.Hash = hh;
                         batch.Add(t);
                     }
                 }
@@ -2758,6 +2795,7 @@ namespace MusicPlayer
                             allTracks.AddRange(batch);
                             RebuildKnownIndex();
                             ApplyFilter();
+                            SaveLibraryNow();
                             SetStatus(string.Format("已切换到新的曲库文件（{0} 首）", batch.Count));
                         });
                         return;

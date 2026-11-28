@@ -227,6 +227,18 @@ namespace MusicPlayer
             foreach (object o in l) if (o != null) res.Add(Convert.ToString(o));
             return res;
         }
+
+        // 读取 {"key":"value"} 形式的字符串字典
+        public static Dictionary<string, string> GetStrMap(Dictionary<string, object> d, string key)
+        {
+            Dictionary<string, string> res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (d == null || !d.ContainsKey(key)) return res;
+            Dictionary<string, object> src = d[key] as Dictionary<string, object>;
+            if (src == null) return res;
+            foreach (KeyValuePair<string, object> kv in src)
+                res[kv.Key] = kv.Value == null ? "" : Convert.ToString(kv.Value, CultureInfo.InvariantCulture);
+            return res;
+        }
     }
 
     // ============ 歌单（用户自建，一组本地歌曲路径） ============
@@ -234,9 +246,35 @@ namespace MusicPlayer
     {
         public string Name = "";
         public List<string> Paths = new List<string>();
+        // 路径 → SHA256（用于重扫描时判断文件是否真的变了）
+        public Dictionary<string, string> Hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public PlaylistDef() { }
         public PlaylistDef(string name) { Name = name; }
+
+        public string HashOf(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            string h;
+            return Hashes.TryGetValue(path, out h) ? h : "";
+        }
+
+        public void SetHash(string path, string hash)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            if (string.IsNullOrEmpty(hash)) Hashes.Remove(path);
+            else Hashes[path] = hash;
+        }
+
+        public void DropHashesExcept(List<string> keepPaths)
+        {
+            if (keepPaths == null) { Hashes.Clear(); return; }
+            HashSet<string> keep = new HashSet<string>(keepPaths, StringComparer.OrdinalIgnoreCase);
+            List<string> dead = new List<string>();
+            foreach (KeyValuePair<string, string> kv in Hashes)
+                if (!keep.Contains(kv.Key)) dead.Add(kv.Key);
+            for (int i = 0; i < dead.Count; i++) Hashes.Remove(dead[i]);
+        }
     }
 
     // ============ 设置 ============
@@ -525,6 +563,7 @@ namespace MusicPlayer
                     PlaylistDef p = new PlaylistDef();
                     p.Name = Json.GetStr(od, "name", "");
                     p.Paths = Json.GetStrList(od, "tracks");
+                    p.Hashes = Json.GetStrMap(od, "hashes");
                     if (p.Name.Length > 0) res.Add(p);
                 }
             }
@@ -548,11 +587,20 @@ namespace MusicPlayer
                         Dictionary<string, object> d = new Dictionary<string, object>();
                         d["name"] = p.Name;
                         d["tracks"] = p.Paths;
+                        // 只保存仍然存在的曲目对应的校验值，避免文件越存越大
+                        Dictionary<string, object> hs = new Dictionary<string, object>();
+                        for (int i = 0; i < p.Paths.Count; i++)
+                        {
+                            string path = p.Paths[i];
+                            string h = p.HashOf(path);
+                            if (!string.IsNullOrEmpty(h)) hs[path] = h;
+                        }
+                        d["hashes"] = hs;
                         arr.Add(d);
                     }
                 }
                 Dictionary<string, object> root = new Dictionary<string, object>();
-                root["version"] = 1;
+                root["version"] = 2;
                 root["playlists"] = arr;
                 File.WriteAllText(file, Json.Encode(root), new UTF8Encoding(true));
                 return true;
@@ -570,9 +618,9 @@ namespace MusicPlayer
 
         public static string DefaultPath { get { return Path.Combine(DefaultDir, FileName); } }
 
-        public static List<string> Load(string file)
+        public static List<LibraryEntry> Load(string file)
         {
-            List<string> res = new List<string>();
+            List<LibraryEntry> res = new List<LibraryEntry>();
             try
             {
                 if (string.IsNullOrEmpty(file) || !File.Exists(file)) return res;
@@ -581,20 +629,50 @@ namespace MusicPlayer
                 Dictionary<string, object> root = Json.AsObj(body);
                 if (root != null && root.ContainsKey("tracks"))
                 {
-                    res = Json.GetStrList(root, "tracks");
+                    List<object> arr = root["tracks"] as List<object>;
+                    if (arr != null)
+                    {
+                        foreach (object o in arr)
+                        {
+                            LibraryEntry e = ParseEntry(o);
+                            if (e != null && e.Path.Length > 0) res.Add(e);
+                        }
+                    }
                 }
                 else
                 {
                     List<object> arr = body as List<object>;
                     if (arr != null)
-                        foreach (object o in arr) if (o != null) res.Add(Convert.ToString(o));
+                    {
+                        foreach (object o in arr)
+                        {
+                            LibraryEntry e = ParseEntry(o);
+                            if (e != null && e.Path.Length > 0) res.Add(e);
+                        }
+                    }
                 }
             }
             catch { }
             return res;
         }
 
-        public static bool Save(string file, List<string> tracks)
+        // 兼容旧的字符串数组与新的对象数组
+        static LibraryEntry ParseEntry(object o)
+        {
+            if (o == null) return null;
+            string plain = o as string;
+            if (plain != null) return new LibraryEntry(plain);
+
+            Dictionary<string, object> d = Json.AsObj(o);
+            if (d == null) return null;
+            LibraryEntry e = new LibraryEntry(Json.GetStr(d, "p", ""));
+            e.Hash = Json.GetStr(d, "sha256", "");
+            e.Size = Json.GetLong(d, "size", 0);
+            e.MTime = Json.GetLong(d, "mtime", 0);
+            return e;
+        }
+
+        public static bool Save(string file, List<LibraryEntry> tracks)
         {
             try
             {
@@ -602,14 +680,42 @@ namespace MusicPlayer
                 string dir = Path.GetDirectoryName(file);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
+                List<object> arr = new List<object>();
+                if (tracks != null)
+                {
+                    for (int i = 0; i < tracks.Count; i++)
+                    {
+                        LibraryEntry e = tracks[i];
+                        if (e == null || string.IsNullOrEmpty(e.Path)) continue;
+                        Dictionary<string, object> d = new Dictionary<string, object>();
+                        d["p"] = e.Path;
+                        d["sha256"] = e.Hash ?? "";
+                        d["size"] = e.Size;
+                        d["mtime"] = e.MTime;
+                        arr.Add(d);
+                    }
+                }
+
                 Dictionary<string, object> root = new Dictionary<string, object>();
-                root["version"] = 1;
+                root["version"] = 2;
                 root["savedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                root["tracks"] = tracks == null ? new List<string>() : new List<string>(tracks);
+                root["tracks"] = arr;
                 File.WriteAllText(file, Json.Encode(root), new UTF8Encoding(true));
                 return true;
             }
             catch { return false; }
         }
+    }
+
+    // 曲库中的一条记录：路径 + 文件校验信息
+    public class LibraryEntry
+    {
+        public string Path = "";
+        public string Hash = "";
+        public long Size;
+        public long MTime;      // Unix 秒
+
+        public LibraryEntry() { }
+        public LibraryEntry(string path) { Path = path; }
     }
 }

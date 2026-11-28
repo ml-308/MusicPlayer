@@ -144,21 +144,36 @@ namespace MusicPlayer
         }
 
         // ---------------- 歌单菜单与增删改 ----------------
+        // 菜单里的操作一律等菜单完全关闭后再执行：
+        // 删除歌单会重建侧边栏（释放按钮），若在菜单项点击事件里同步执行，
+        // 会把「正在关闭的菜单」的锚点控件一起释放，导致偶发崩溃 / 菜单卡住。
         void ShowPlaylistMenu(Control anchor, string name)
         {
             if (string.IsNullOrEmpty(name)) return;
+            string target = name;
+            Action pending = null;
+
             ContextMenuStrip m = new ContextMenuStrip();
             m.BackColor = T.Panel;
             m.ForeColor = T.Text;
             m.Font = T.BaseFont;
-            m.Items.Add("用当前列表更新此歌单", null, delegate(object s, EventArgs e) { ReplacePlaylistWithView(name); });
-            m.Items.Add("把选中歌曲加入此歌单", null, delegate(object s, EventArgs e) { AddSelectedToPlaylist(name); });
+            m.Items.Add("用当前列表更新此歌单", null, delegate { pending = delegate { ReplacePlaylistWithView(target); }; });
+            m.Items.Add("把选中歌曲加入此歌单", null, delegate { pending = delegate { AddSelectedToPlaylist(target); }; });
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("重命名…", null, delegate(object s, EventArgs e) { RenamePlaylist(name); });
-            m.Items.Add("删除歌单", null, delegate(object s, EventArgs e) { DeletePlaylist(name); });
+            m.Items.Add("重命名…", null, delegate { pending = delegate { RenamePlaylist(target); }; });
+            m.Items.Add("删除歌单", null, delegate { pending = delegate { DeletePlaylist(target); }; });
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("导出为 m3u…", null, delegate(object s, EventArgs e) { ExportPlaylistByName(name); });
-            m.Closed += delegate { try { m.Dispose(); } catch { } };
+            m.Items.Add("导出为 m3u…", null, delegate { pending = delegate { ExportPlaylistByName(target); }; });
+
+            m.Closed += delegate
+            {
+                Action act = pending;
+                pending = null;
+                try { m.Dispose(); } catch { }
+                if (act == null) return;
+                try { BeginInvoke((MethodInvoker)delegate { act(); }); }
+                catch { }
+            };
             m.Show(anchor, new Point(0, anchor.Height));
         }
 
@@ -189,8 +204,11 @@ namespace MusicPlayer
             foreach (int i in list.SelectedIndices)
             {
                 if (i < 0 || i >= view.Count) continue;
-                string p = view[i].Path;
-                if (have.Add(p)) pd.Paths.Add(p);
+                Track t = view[i];
+                string p = t.Path;
+                if (!have.Add(p)) continue;
+                pd.Paths.Add(p);
+                if (!string.IsNullOrEmpty(t.Hash)) pd.SetHash(p, t.Hash);
             }
         }
 
@@ -237,6 +255,7 @@ namespace MusicPlayer
             if (kill.Count == 0) return;
             int n = pd.Paths.RemoveAll(delegate(string p) { return kill.Contains(p); });
             if (n <= 0) return;
+            pd.DropHashesExcept(pd.Paths);
             SavePlaylists();
             settings.Save(configPath);
             RebuildPlaylistNav();
@@ -290,14 +309,22 @@ namespace MusicPlayer
             if (pd == null) return;
             if (MessageBox.Show(this, "删除歌单「" + name + "」？（不会删除音乐文件）", "删除歌单",
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+
+            // 先取消该歌单的筛选，避免删除后列表还停留在已经不存在的歌单上
+            bool wasActive = string.Equals(activePlaylistName, name, StringComparison.Ordinal);
             settings.Playlists.Remove(pd);
-            if (string.Equals(activePlaylistName, name, StringComparison.Ordinal)) activePlaylistName = "";
-            settings.ActivePlaylist = activePlaylistName;
+            if (wasActive)
+            {
+                activePlaylistName = "";
+                settings.ActivePlaylist = "";
+                activePaths = null;
+            }
             SavePlaylists();
             settings.Save(configPath);
             RefreshActivePaths();
             RebuildPlaylistNav();
-            ApplyFilter();
+            if (wasActive) ApplyFilter();
+            else UpdateStatus();
             SetStatus("已删除歌单：" + name);
         }
 

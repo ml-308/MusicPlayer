@@ -24,9 +24,10 @@ namespace MusicPlayer
         public List<RescanUpdate> Updated = new List<RescanUpdate>();
         public List<string> PlaylistRemoved = new List<string>();   // 「歌单名 / 文件名」，仅用于展示
         public int PlaylistRemovedCount;
+        public int PlaylistHashUpdates;                             // 歌单里校验值被刷新的条数
 
         public int ChangedCount { get { return Added.Count + Removed.Count + Updated.Count; } }
-        public bool AnyChange { get { return ChangedCount > 0 || PlaylistRemovedCount > 0; } }
+        public bool AnyChange { get { return ChangedCount > 0 || PlaylistRemovedCount > 0 || PlaylistHashUpdates > 0; } }
     }
 
     // ============ 重新读取文件夹：与曲库 / 歌单比对并同步（MainForm 分部类） ============
@@ -106,11 +107,20 @@ namespace MusicPlayer
                         if (known.Contains(f)) continue;
                         Track t = Library.MakeTrack(f);
                         Library.FillTags(t, c, s);
+                        t.Hash = Library.Sha256OfFile(f);
+                        try
+                        {
+                            if (c != null && cache != null && t.Hash.Length > 0)
+                                cache.PutHash(f, t.Size, new FileInfo(f).LastWriteTime, t.Hash);
+                        }
+                        catch { }
                         res.Added.Add(t);
                     }
 
                     // 移除：文件不存在，或原本在音乐文件夹里但现在找不到了
-                    // 更新：文件被替换（大小变化）→ 重新读取标签
+                    // 更新：先比大小 / 修改时间，再比 SHA256 —— 只有内容真的变了才重读标签
+                    int hashBudget = 400;      // 单次重扫最多补算的校验值数量（首次升级时逐步补齐）
+                    int hashed = 0;
                     for (int i = 0; i < snapshot.Count; i++)
                     {
                         Track t = snapshot[i];
@@ -124,24 +134,68 @@ namespace MusicPlayer
                             res.Removed.Add(t);
                             continue;
                         }
-                        if (fileSet.Contains(t.Path))
+                        if (!fileSet.Contains(t.Path)) continue;
+
+                        long size = 0;
+                        long mtime = 0;
+                        try
                         {
-                            long size = 0;
-                            try { size = new FileInfo(t.Path).Length; }
-                            catch { }
-                            if (size > 0 && size != t.Size)
-                            {
-                                Track fresh = Library.MakeTrack(t.Path);
-                                Library.FillTags(fresh, c, s);
-                                RescanUpdate u = new RescanUpdate();
-                                u.Old = t;
-                                u.Fresh = fresh;
-                                res.Updated.Add(u);
-                            }
+                            FileInfo fi = new FileInfo(t.Path);
+                            size = fi.Length;
+                            mtime = Library.ToUnix(fi.LastWriteTime);
                         }
+                        catch { }
+                        if (size <= 0) continue;
+
+                        bool metaSame = (size == t.Size && (t.MTime == 0 || mtime == 0 || mtime == t.MTime));
+                        string knownHash = t.Hash ?? "";
+                        if (string.IsNullOrEmpty(knownHash) && c != null && cache != null)
+                        {
+                            try { knownHash = c.GetHash(t.Path, size, new FileInfo(t.Path).LastWriteTime); }
+                            catch { }
+                        }
+
+                        if (metaSame && !string.IsNullOrEmpty(knownHash))
+                        {
+                            t.Hash = knownHash;
+                            continue;
+                        }
+                        if (string.IsNullOrEmpty(knownHash) && hashed >= hashBudget) continue;   // 留到下次再补
+
+                        string current = Library.Sha256OfFile(t.Path);
+                        hashed++;
+                        if (current.Length == 0) continue;
+                        if (c != null && cache != null)
+                        {
+                            try { cache.PutHash(t.Path, size, new FileInfo(t.Path).LastWriteTime, current); }
+                            catch { }
+                        }
+
+                        if (!string.IsNullOrEmpty(knownHash) && string.Equals(knownHash, current, StringComparison.OrdinalIgnoreCase))
+                        {
+                            // 内容没变（只是时间戳 / 大小记录不准）：只更新校验信息
+                            t.Hash = current;
+                            t.Size = size;
+                            t.MTime = mtime;
+                            continue;
+                        }
+
+                        // 内容确实变了：重新读取标签
+                        Track fresh = Library.MakeTrack(t.Path);
+                        Library.FillTags(fresh, c, s);
+                        fresh.Hash = current;
+                        RescanUpdate u = new RescanUpdate();
+                        u.Old = t;
+                        u.Fresh = fresh;
+                        res.Updated.Add(u);
                     }
 
-                    // 歌单同步：清掉已经不存在的文件
+                    // 歌单同步：清掉已经不存在的文件，并刷新每条记录的 SHA256
+                    Dictionary<string, Track> byPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < snapshot.Count; i++)
+                        if (!string.IsNullOrEmpty(snapshot[i].Path)) byPath[snapshot[i].Path] = snapshot[i];
+                    for (int i = 0; i < res.Added.Count; i++) byPath[res.Added[i].Path] = res.Added[i];
+
                     for (int p = 0; p < playlists.Count; p++)
                     {
                         PlaylistDef pd = playlists[p];
@@ -160,8 +214,19 @@ namespace MusicPlayer
                                 continue;
                             }
                             keep.Add(path);
+
+                            // 曲目内容有变（或新算出了校验值）就同步到歌单里
+                            Track tr;
+                            if (byPath.TryGetValue(path, out tr) && tr != null && !string.IsNullOrEmpty(tr.Hash))
+                            {
+                                string old = pd.HashOf(path);
+                                if (!string.Equals(old, tr.Hash, StringComparison.OrdinalIgnoreCase))
+                                    res.PlaylistHashUpdates++;
+                                pd.SetHash(path, tr.Hash);
+                            }
                         }
                         pd.Paths = keep;
+                        pd.DropHashesExcept(keep);
                     }
                 }
                 catch (Exception ex)
@@ -211,6 +276,8 @@ namespace MusicPlayer
             dst.SampleRate = src.SampleRate;
             dst.Lyrics = src.Lyrics;
             dst.TagsLoaded = src.TagsLoaded;
+            dst.Hash = src.Hash;
+            dst.MTime = src.MTime;
         }
 
         void ApplyRescan(RescanResult res, List<PlaylistDef> syncedPlaylists)
@@ -249,8 +316,8 @@ namespace MusicPlayer
                 allTracks.Add(t);
             }
 
-            // 4) 回写清理后的歌单
-            if (res.PlaylistRemovedCount > 0 && syncedPlaylists != null)
+            // 4) 回写清理后的歌单（含刷新后的 SHA256）
+            if (syncedPlaylists != null && (res.PlaylistRemovedCount > 0 || res.PlaylistHashUpdates > 0))
             {
                 settings.Playlists = syncedPlaylists;
                 SavePlaylists();
@@ -370,7 +437,7 @@ namespace MusicPlayer
             AppendSection(sb, "【新增】（文件夹里有、曲库里没有）", res.Added.Count, res.Added);
             AppendSection(sb, "【移除】（文件已不存在或已移出音乐文件夹）", res.Removed.Count, res.Removed);
 
-            sb.AppendLine("【更新】（文件被替换，已重新读取信息） " + res.Updated.Count + " 首");
+            sb.AppendLine("【更新】（SHA256 变化，已重新读取信息） " + res.Updated.Count + " 首");
             for (int i = 0; i < res.Updated.Count && i < 400; i++)
                 sb.AppendLine("  " + TrackLine(res.Updated[i].Old));
             if (res.Updated.Count > 400) sb.AppendLine("  … 其余 " + (res.Updated.Count - 400) + " 首省略");
@@ -382,7 +449,11 @@ namespace MusicPlayer
                 for (int i = 0; i < res.PlaylistRemoved.Count; i++)
                     sb.AppendLine("  " + res.PlaylistRemoved[i]);
                 if (res.PlaylistRemovedCount > res.PlaylistRemoved.Count) sb.AppendLine("  … 其余省略");
+                sb.AppendLine();
             }
+
+            if (res.PlaylistHashUpdates > 0)
+                sb.AppendLine("【歌单校验值】已同步更新 " + res.PlaylistHashUpdates + " 条 SHA256 记录");
             return sb.ToString();
         }
     }

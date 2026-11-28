@@ -470,7 +470,6 @@ namespace MusicPlayer
             // Xing / Info 头（VBR）
             int sideInfo = (version == 3) ? (channelMode == 3 ? 17 : 32) : (channelMode == 3 ? 9 : 17);
             int xo = off + 4 + sideInfo;
-            long total = 0;
             if (xo + 12 <= buf.Length && (Match(buf, xo, "Xing") || Match(buf, xo, "Info")))
             {
                 int flags = Be32(buf, xo + 4);
@@ -479,19 +478,86 @@ namespace MusicPlayer
                     int frames = Be32(buf, xo + 8);
                     if (frames > 0) { t.Duration = (double)frames * samples / rate; return; }
                 }
-                if ((flags & 2) != 0)
+            }
+
+            // VBRI 头（Fraunhofer 编码器，位于帧头后 32 字节）
+            int vo = off + 4 + 32;
+            if (vo + 18 <= buf.Length && Match(buf, vo, "VBRI"))
+            {
+                int frames = Be32(buf, vo + 14);
+                if (frames > 0) { t.Duration = (double)frames * samples / rate; return; }
+            }
+
+            // 没有帧数信息：扫描若干帧求平均码率，VBR 文件也能算准
+            long audioBytes = AudioBytes(fs, audioStart);
+            if (audioBytes <= 0) return;
+            double avgBps = EstimateSeconds(fs, audioStart, bitrate);
+            if (avgBps > 0) t.Duration = audioBytes * 8 / avgBps;
+            else if (bitrate > 0) t.Duration = (double)audioBytes * 8 / bitrate;
+        }
+
+        // 文件末尾的 ID3v1 / APEv2 不属于音频数据，算时长时要扣掉
+        static long AudioBytes(Stream fs, long audioStart)
+        {
+            long end = fs.Length;
+            try
+            {
+                if (end - audioStart < 128) return Math.Max(0, end - audioStart);
+                byte[] tail = ReadAt(fs, end - 128, 128);
+                if (tail.Length >= 3 && Match(tail, 0, "TAG")) end -= 128;
+                if (end - audioStart >= 32)
                 {
-                    int bytes = Be32(buf, xo + 12);
-                    if (bitrate > 0 && bytes > 0) { t.Duration = (double)bytes * 8 / bitrate; return; }
+                    byte[] f = ReadAt(fs, end - 32, 32);
+                    if (f.Length >= 32 && Match(f, 0, "APETAGEX"))
+                    {
+                        int size = Le32(f, 8);
+                        if (size > 32 && size < 64 * 1024 * 1024) end -= size;
+                    }
                 }
             }
-            total = fs.Length - audioStart;
-            if (bitrate > 0) t.Duration = (double)total * 8 / bitrate;
+            catch { }
+            long n = end - audioStart;
+            return n > 0 ? n : 0;
+        }
+
+        // 扫描最多约 400 帧，返回平均码率（bit/s）；CBR 时直接用首帧码率
+        static double EstimateSeconds(Stream fs, long audioStart, int firstBitrate)
+        {
+            try
+            {
+                byte[] buf = ReadAt(fs, audioStart, 512 * 1024);
+                int p = 0;
+                double totalBits = 0;
+                long totalSamples = 0;
+                int frames = 0;
+                int lastBr = -1;
+                bool vbr = false;
+                int rate = 0;
+                while (p + 4 <= buf.Length && frames < 400)
+                {
+                    int v, l, br, sr, pad, cm, s, fl, bi, si2;
+                    if (!FrameInfo(buf, p, out v, out l, out br, out sr, out pad, out cm, out s, out fl, out bi, out si2)) break;
+                    if (fl <= 4 || p + fl > buf.Length) break;
+                    if (lastBr > 0 && br != lastBr) vbr = true;
+                    lastBr = br;
+                    rate = sr;
+                    totalBits += (double)fl * 8;
+                    totalSamples += s;
+                    p += fl;
+                    frames++;
+                }
+                if (frames < 4 || totalSamples <= 0 || rate <= 0) return 0;
+                double secs = (double)totalSamples / rate;
+                if (secs <= 0) return 0;
+                if (!vbr && firstBitrate > 0) return firstBitrate;
+                return totalBits / secs;
+            }
+            catch { return 0; }
         }
 
         static void GuessByAvgBitrate(Stream fs, TagInfo t, long audioStart)
         {
-            long total = fs.Length - audioStart;
+            long total = AudioBytes(fs, audioStart);
             if (total <= 0) return;
             if (t.Duration <= 0 && t.Bitrate > 0) t.Duration = (double)total * 8 / (t.Bitrate * 1000.0);
         }
@@ -566,12 +632,16 @@ namespace MusicPlayer
                     byte[] si = ReadAt(fs, dp, 34);
                     if (si.Length >= 34)
                     {
-                        int rate = ((si[10] & 0x0F) << 14) | (si[11] << 6) | (si[12] >> 2);
-                        int ch = ((si[12] & 1) << 2) | (si[13] >> 6);
+                        // STREAMINFO 第 10..17 字节：采样率 20bit + 声道-1 3bit + 位深-1 5bit + 总采样数 36bit
+                        int rate = (si[10] << 12) | (si[11] << 4) | (si[12] >> 4);
+                        int ch = ((si[12] >> 1) & 0x07) + 1;
                         long totalSamples = ((long)(si[13] & 0x0F) << 32) | ((long)si[14] << 24) | ((long)si[15] << 16) | ((long)si[16] << 8) | si[17];
-                        t.SampleRate = rate;
-                        t.Channels = ch + 1;
-                        if (rate > 0 && totalSamples > 0) t.Duration = (double)totalSamples / rate;
+                        if (rate > 0)
+                        {
+                            t.SampleRate = rate;
+                            t.Channels = ch;
+                            if (totalSamples > 0) t.Duration = (double)totalSamples / rate;
+                        }
                     }
                 }
                 else if (type == 4)

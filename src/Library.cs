@@ -27,6 +27,8 @@ namespace MusicPlayer
         public bool TagsLoaded;
         public bool TagsFailed;
         public string Lyrics = "";
+        public string Hash = "";      // 文件 SHA256，用于判断内容是否变化
+        public long MTime;            // 文件修改时间（Unix 秒）
 
         string titleFallback;   // 缓存文件名回退值，搜索/绘制时不再反复取文件名
 
@@ -59,6 +61,44 @@ namespace MusicPlayer
     public static class Library
     {
         public static readonly string[] Columns = new string[] { "#", "标题", "艺术家", "专辑", "时长", "格式", "比特率", "大小", "文件路径" };
+
+        public static long ToUnix(DateTime t)
+        {
+            try
+            {
+                if (t.Kind == DateTimeKind.Unspecified) t = DateTime.SpecifyKind(t, DateTimeKind.Local);
+                return (long)(t.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            }
+            catch { return 0; }
+        }
+
+        // 分块计算 SHA256，避免把大文件读进内存
+        public static string Sha256OfFile(string path)
+        {
+            FileStream fs = null;
+            try
+            {
+                fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16);
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] buf = new byte[1 << 16];
+                    while (true)
+                    {
+                        int n = fs.Read(buf, 0, buf.Length);
+                        if (n <= 0) break;
+                        sha.TransformBlock(buf, 0, n, null, 0);
+                    }
+                    sha.TransformFinalBlock(new byte[0], 0, 0);
+                    byte[] hash = sha.Hash;
+                    if (hash == null) return "";
+                    StringBuilder sb = new StringBuilder(hash.Length * 2);
+                    for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return ""; }
+            finally { if (fs != null) try { fs.Close(); } catch { } }
+        }
 
         public static string FormatDuration(double seconds)
         {
@@ -136,6 +176,7 @@ namespace MusicPlayer
             {
                 FileInfo fi = new FileInfo(path);
                 t.Size = fi.Length;
+                t.MTime = ToUnix(fi.LastWriteTime);
             }
             catch { }
             return t;
@@ -297,6 +338,8 @@ namespace MusicPlayer
             public int Year, TrackNo, TrackTotal, DiscNo, Channels;
             public double Duration;
             public int Bitrate, SampleRate;
+            public string Hash = "";
+            public bool HasTags;     // 只有真正读过标签的条目才可用于 Get()
         }
 
         Dictionary<string, Entry> map = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
@@ -329,6 +372,8 @@ namespace MusicPlayer
                     e.Channels = Json.GetInt(d, "ch", 0);
                     e.Duration = Json.GetLong(d, "dur", 0) / 1000.0;
                     e.Bitrate = Json.GetInt(d, "br", 0); e.SampleRate = Json.GetInt(d, "sr", 0);
+                    e.Hash = Json.GetStr(d, "sha256", "");
+                    e.HasTags = Json.GetBool(d, "ht", true);
                     c.map[p] = e;
                 }
             }
@@ -354,6 +399,8 @@ namespace MusicPlayer
                         d["tt"] = e.TrackTotal; d["dn"] = e.DiscNo; d["ch"] = e.Channels;
                         d["dur"] = (long)Math.Round(e.Duration * 1000);
                         d["br"] = e.Bitrate; d["sr"] = e.SampleRate;
+                        if (!string.IsNullOrEmpty(e.Hash)) d["sha256"] = e.Hash;
+                        d["ht"] = e.HasTags;
                         arr.Add(d);
                     }
                     dirty = false;
@@ -378,6 +425,7 @@ namespace MusicPlayer
             {
                 if (!map.TryGetValue(path, out e)) return null;
             }
+            if (!e.HasTags) return null;
             if (e.Size != size) return null;
             long mt = ToUnix(mtime);
             if (e.MTime != mt && mt != 0) return null;
@@ -391,19 +439,61 @@ namespace MusicPlayer
 
         public void Put(string path, long size, DateTime mtime, TagInfo t)
         {
-            Entry e = new Entry();
-            e.Size = size;
-            e.MTime = ToUnix(mtime);
-            e.Title = t.Title; e.Artist = t.Artist; e.Album = t.Album; e.AlbumArtist = t.AlbumArtist;
-            e.Genre = t.Genre; e.Year = t.Year; e.TrackNo = t.TrackNo;
-            e.TrackTotal = t.TrackTotal; e.DiscNo = t.DiscNo; e.Channels = t.Channels;
-            e.Duration = t.Duration; e.Bitrate = t.Bitrate; e.SampleRate = t.SampleRate;
-            lock (gate) { map[path] = e; dirty = true; }
+            long mt = ToUnix(mtime);
+            lock (gate)
+            {
+                Entry e;
+                bool same = map.TryGetValue(path, out e) && e.Size == size && e.MTime == mt;
+                if (!same) { e = new Entry(); e.Size = size; e.MTime = mt; }
+                e.HasTags = true;
+                e.Title = t.Title; e.Artist = t.Artist; e.Album = t.Album; e.AlbumArtist = t.AlbumArtist;
+                e.Genre = t.Genre; e.Year = t.Year; e.TrackNo = t.TrackNo;
+                e.TrackTotal = t.TrackTotal; e.DiscNo = t.DiscNo; e.Channels = t.Channels;
+                e.Duration = t.Duration; e.Bitrate = t.Bitrate; e.SampleRate = t.SampleRate;
+                map[path] = e;
+                dirty = true;
+            }
         }
 
         public void Clear()
         {
             lock (gate) { map.Clear(); dirty = true; }
+        }
+
+        // 取缓存的 SHA256（size + mtime 都对得上才用）
+        public string GetHash(string path, long size, DateTime mtime)
+        {
+            Entry e;
+            lock (gate)
+            {
+                if (!map.TryGetValue(path, out e)) return "";
+            }
+            if (e.Size != size) return "";
+            long mt = ToUnix(mtime);
+            if (e.MTime != mt && mt != 0) return "";
+            return e.Hash ?? "";
+        }
+
+        // 只记录校验值，不影响「标签是否已读取」的判断
+        public void PutHash(string path, long size, DateTime mtime, string hash)
+        {
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(hash)) return;
+            lock (gate)
+            {
+                Entry e;
+                if (!map.TryGetValue(path, out e))
+                {
+                    e = new Entry();
+                    map[path] = e;
+                }
+                e.Size = size;
+                e.MTime = ToUnix(mtime);
+                if (e.Hash != hash)
+                {
+                    e.Hash = hash;
+                    dirty = true;
+                }
+            }
         }
 
         public int Count { get { lock (gate) { return map.Count; } } }
