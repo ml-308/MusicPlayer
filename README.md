@@ -77,6 +77,11 @@
     MusicPlayer.cache.json    音乐信息缓存，第二次扫描快很多
     MusicPlayer.error.log     只在出现异常时生成
 
+曲库与歌单默认**不写在程序目录**，而是放在用户目录（可在设置里改到网盘 / 同步目录）：
+
+    %LOCALAPPDATA%\LightMusicPlayer\library.json      「全部歌曲」的曲库列表
+    %LOCALAPPDATA%\LightMusicPlayer\playlists.json    自建歌单
+
 已经添加过音乐文件夹的话，这两个 json 里存着你的曲库与上次的播放进度，请不要删除。
 
 ### 安装版（MusicPlayer-Setup-1.2.0.exe）
@@ -179,6 +184,9 @@
 * 搜索过滤、点表头排序、随机打乱、移除 / 清空、复制路径、在资源管理器中定位、查看歌曲属性
 * 导入自动去重：同一个文件，或「标题 + 艺术家 + 文件大小」相同的歌曲会被跳过，
   状态栏会提示「已跳过 N 首重复」
+* **重新读取文件夹**（工具栏 ↻ 按钮 / Ctrl+R / 列表右键）：把音乐文件夹的当前内容与曲库、歌单比对并同步——
+  文件夹里新增的歌自动加进来、已删除或移走的歌自动移除、文件被替换的会重新读取信息，
+  歌单里指向已不存在文件的条目一并清理。完成后弹出汇总窗口，分组列出新增 / 移除 / 更新的歌曲
 * 播放列表 m3u 导入 / 导出
 * 扫描过程实时显示进度，可随时停止；支持一次加入几万首
 * 标签读取更完整：ID3v2.2/2.3/2.4（含非同步、v2.4 帧标志）、APEv2、Vorbis、MP4、ASF/WMA、
@@ -195,6 +203,8 @@
 * 歌单只保存歌曲路径，不复制音乐文件本身
 * 歌单文件默认在 `%LOCALAPPDATA%\LightMusicPlayer\playlists.json`（**不放在程序目录**）；
   可在 设置 → 常规 →「歌单文件位置」改为任意路径（例如网盘 / 同步目录），留空即恢复默认
+* 「全部歌曲」的曲库列表同样独立保存，默认 `%LOCALAPPDATA%\LightMusicPlayer\library.json`，
+  可在 设置 → 常规 →「曲库文件位置」自定义；换到已有内容的文件时会加载它，否则把当前曲库写过去
 
 播放
 
@@ -237,6 +247,7 @@
     Ctrl + D         收起 / 展开迷你窗
     Ctrl + S         停止播放
     Ctrl + O         添加文件夹
+    Ctrl + R         重新读取文件夹并与曲库 / 歌单同步
     Ctrl + F         搜索（Esc 清空关键词）
     Delete           从列表移除
     鼠标双击         播放该歌曲 / 双击歌词栏锁定歌词
@@ -291,7 +302,7 @@ System.Windows.Forms 与 Windows.Media（WinRT），没有任何第三方 DLL。
 
 ## 十、源码文件对照
 
-    Config.cs        极简 JSON 读写 + 设置项定义（含歌词设置）
+    Config.cs        极简 JSON 读写 + 设置项定义（含歌词设置）、歌单文件与曲库文件的独立存储
     Tags.cs          音频标签解析：ID3v1/v2、FLAC、Vorbis/Opus、MP4/M4A、WAV、
                      ASF/WMA、AIFF、APEv2，含内嵌歌词（全部手写，无第三方库）
     Library.cs       歌曲模型、文件夹遍历、排序、标签缓存
@@ -305,6 +316,7 @@ System.Windows.Forms 与 Windows.Media（WinRT），没有任何第三方 DLL。
                      音量条（轨道 / 进度 / 圆点均随主题色）、圆角封面、品牌图标、
                      自绘虚拟列表（排序标记 / 播放高亮 / 悬停高亮）
     MainForm.Playlists.cs  多歌单：数据增删改、侧边栏导航、右键菜单、m3u 导出、输入框对话框
+    MainForm.Rescan.cs     重新读取文件夹：与曲库 / 歌单比对同步，变化汇总窗口
     MainForm.cs      主界面与全部交互
     SettingsForm.cs  设置窗口（含桌面歌词页）
     SelfTest.cs      音频引擎自检

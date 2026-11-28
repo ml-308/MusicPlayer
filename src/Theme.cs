@@ -37,6 +37,8 @@ namespace MusicPlayer
         public const string ChevronUp = "\uE70E";
         public const string ChevronDown = "\uE70D";
         public const string Library = "\uE8F1";
+        public const string Sync = "\uE895";
+        public const string Refresh = "\uE72C";
     }
 
     // ============ 通用绘制工具（避免各处重复拼 GraphicsPath） ============

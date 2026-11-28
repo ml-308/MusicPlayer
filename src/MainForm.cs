@@ -47,7 +47,7 @@ namespace MusicPlayer
 
         // ---------- 控件 ----------
         Panel headerBar, sidebar, contentPanel, listHeader, nowBar, statusBar, searchPanel;
-        FlatButton btnAddFolder, btnAddFiles, btnRemove, btnClear, btnSortShuffle, btnSettings;
+        FlatButton btnAddFolder, btnAddFiles, btnRemove, btnClear, btnSortShuffle, btnSettings, btnRescan;
         FlatButton btnPrev, btnPlay, btnStop, btnNext, btnMode, btnMute, btnImport, btnExport, btnLyrics;
         FlatButton btnLibraryNav;
         LyricsForm lyricsForm;
@@ -346,11 +346,13 @@ namespace MusicPlayer
             btnImport = MakeIconButton(Glyphs.Open, 32, "导入 m3u 播放列表");
             btnExport = MakeIconButton(Glyphs.Save, 32, "导出当前列表为 m3u");
             btnSortShuffle = MakeIconButton(Glyphs.Shuffle, 32, "随机打乱列表顺序");
+            btnRescan = MakeIconButton(Glyphs.Sync, 32, "重新读取文件夹：与曲库 / 歌单比对并同步 (Ctrl+R)");
             btnRemove = MakeIconButton(Glyphs.Delete, 32, "移除选中歌曲 (Delete)");
             btnClear = MakeIconButton(Glyphs.Clear, 32, "清空列表（不会删除磁盘文件）");
 
             btnAddFolder.Click += delegate(object s, EventArgs e) { AddFolders(); };
             btnAddFiles.Click += delegate(object s, EventArgs e) { AddFiles(); };
+            btnRescan.Click += delegate(object s, EventArgs e) { RescanFolders(); };
             btnRemove.Click += delegate(object s, EventArgs e) { RemoveSelected(); };
             btnClear.Click += delegate(object s, EventArgs e) { ClearList(); };
             btnImport.Click += delegate(object s, EventArgs e) { ImportPlaylist(); };
@@ -412,6 +414,7 @@ namespace MusicPlayer
             listActions.Controls.Add(btnImport);
             listActions.Controls.Add(btnExport);
             listActions.Controls.Add(btnSortShuffle);
+            listActions.Controls.Add(btnRescan);
             listActions.Controls.Add(btnRemove);
             listActions.Controls.Add(btnClear);
 
@@ -682,6 +685,7 @@ namespace MusicPlayer
             listMenu.Items.Add("歌曲属性", null, delegate(object s, EventArgs e) { ShowProperties(); });
             listMenu.Items.Add(new ToolStripSeparator());
             listMenu.Items.Add("随机打乱列表", null, delegate(object s, EventArgs e) { ShuffleList(); });
+            listMenu.Items.Add("重新读取文件夹并与曲库同步 (Ctrl+R)", null, delegate(object s, EventArgs e) { RescanFolders(); });
             listMenu.Items.Add("导入播放列表 (m3u)", null, delegate(object s, EventArgs e) { ImportPlaylist(); });
             listMenu.Items.Add("导出播放列表 (m3u)", null, delegate(object s, EventArgs e) { ExportPlaylist(); });
             listMenu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)
@@ -926,21 +930,26 @@ namespace MusicPlayer
             int btnW = S(32), gap = S(4);
             int minTitle = S(150);
 
-            // 宽度不够时先收起次要按钮，保证标题不被挤压
-            bool showOptional = listHeader.Width - pad * 2 - 7 * btnW - 6 * gap >= minTitle;
-            bool showExtra = listHeader.Width - pad * 2 - 5 * btnW - 4 * gap >= minTitle;
+            // 宽度不够时逐级收起次要按钮，保证标题不被挤压
+            int avail = listHeader.Width - pad * 2;
+            bool showOptional = avail - 8 * btnW - 7 * gap >= minTitle;   // 全部按钮
+            bool showMedium = avail - 5 * btnW - 4 * gap >= minTitle;     // 添加 / 重新读取 / 移除 / 清空
+            bool showSmall = avail - 3 * btnW - 2 * gap >= minTitle;      // 添加文件夹 / 添加文件 / 移除
 
             List<FlatButton> acts = new List<FlatButton>();
             acts.Add(btnAddFolder);
             acts.Add(btnAddFiles);
             if (showOptional) { acts.Add(btnImport); acts.Add(btnExport); acts.Add(btnSortShuffle); }
-            acts.Add(btnRemove);
-            if (showExtra && !showOptional) acts.Add(btnClear);
-            if (showOptional) acts.Add(btnClear);
+            if (showMedium) acts.Add(btnRescan);
+            if (showSmall) acts.Add(btnRemove);
+            if (showMedium) acts.Add(btnClear);
 
             btnImport.Visible = showOptional;
             btnExport.Visible = showOptional;
             btnSortShuffle.Visible = showOptional;
+            btnRescan.Visible = showMedium;
+            btnRemove.Visible = showSmall;
+            btnClear.Visible = showMedium;
 
             int actionsW = acts.Count * btnW + (acts.Count - 1) * gap;
             int actionsH = S(32);
@@ -1263,6 +1272,7 @@ namespace MusicPlayer
                     list.Invalidate();
                     UpdateStatus();
                     UpdateEmptyState();
+                    SaveLibraryNow();          // 扫描完成后立即写入曲库文件
                 });
             }
             catch { }
@@ -2015,6 +2025,7 @@ namespace MusicPlayer
             {
                 if (keyData == Keys.Space && !txtSearch.Focused) { TogglePlay(); return true; }
                 if (keyData == (Keys.Control | Keys.O)) { AddFolders(); return true; }
+                if (keyData == (Keys.Control | Keys.R)) { RescanFolders(); return true; }
                 if (keyData == (Keys.Control | Keys.F)) { txtSearch.Focus(); txtSearch.SelectAll(); return true; }
                 if (keyData == (Keys.Control | Keys.M)) { CycleMode(); return true; }
                 if (keyData == (Keys.Control | Keys.L)) { ToggleLyrics(); return true; }
@@ -2161,6 +2172,7 @@ namespace MusicPlayer
         // ================= 设置 =================
         void OpenSettings()
         {
+            string oldLibraryFile = settings.ResolveLibraryFile();
             SettingsForm f = new SettingsForm(settings, cache);
             if (f.ShowDialog(this) == DialogResult.OK)
             {
@@ -2188,7 +2200,16 @@ namespace MusicPlayer
 
                 SavePlaylists();
                 settings.Save(configPath);
-                SetStatus("歌单文件：" + newPlFile, TimeSpan.FromSeconds(10));
+
+                // 曲库文件位置变了：已有内容就加载它，否则把当前曲库写过去
+                string newLibFile = settings.ResolveLibraryFile();
+                if (!string.Equals(newLibFile, oldLibraryFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    List<string> existing = LibraryStore.Load(newLibFile);
+                    if (existing.Count > 0) RestoreLibraryFrom(existing);
+                    else SaveLibraryNow();
+                }
+                SetStatus("歌单文件：" + newPlFile + "    曲库文件：" + newLibFile, TimeSpan.FromSeconds(10));
                 if (settings.SleepTimerMinutes > 0)
                 {
                     sleepUntil = DateTime.Now.AddMinutes(settings.SleepTimerMinutes);
@@ -2590,24 +2611,55 @@ namespace MusicPlayer
                 {
                     settings.LastTrack = playlist.CurrentTrack != null ? playlist.CurrentTrack.Path : "";
                     settings.LastPositionMs = engine != null ? engine.PositionMs : 0;
-                    int max = 5000;
-                    int start = 0;
-                    if (view.Count > max) start = Math.Max(0, playlist.Current - max / 2);
-                    List<string> pl = new List<string>();
-                    for (int i = start; i < view.Count && pl.Count < max; i++) pl.Add(view[i].Path);
-                    settings.LastPlaylist = pl;
                 }
+                // 曲库（全部歌曲）单独写到自定义/默认位置，不再撑大 config.json
+                SaveLibraryNow();
+                settings.LastPlaylist = new List<string>();
                 settings.Save(configPath);
                 if (cache != null) cache.Save(cachePath);
             }
             catch { }
         }
 
+        // 把「全部歌曲」的路径写入曲库文件（位置可在 设置 → 常规 自定义）
+        void SaveLibraryNow()
+        {
+            try
+            {
+                List<string> paths = new List<string>(allTracks.Count);
+                for (int i = 0; i < allTracks.Count; i++) paths.Add(allTracks[i].Path);
+                LibraryStore.Save(settings.ResolveLibraryFile(), paths);
+            }
+            catch { }
+        }
+
+        // 读取曲库文件；旧版本存在 config.json 的 lastPlaylist 会被迁移过来
+        List<string> LoadLibraryPaths()
+        {
+            List<string> paths = new List<string>();
+            try { paths = LibraryStore.Load(settings.ResolveLibraryFile()); }
+            catch { }
+            if (paths.Count == 0 && settings.LastPlaylist.Count > 0)
+            {
+                paths = new List<string>(settings.LastPlaylist);
+                try
+                {
+                    LibraryStore.Save(settings.ResolveLibraryFile(), paths);
+                    settings.LastPlaylist = new List<string>();
+                    settings.Save(configPath);
+                }
+                catch { }
+            }
+            return paths;
+        }
+
         // 恢复上次播放列表：读标签放到后台线程，窗口先出来，启动不再卡住
         void RestoreState()
         {
-            if (!settings.RememberState || settings.LastPlaylist.Count == 0) return;
-            string[] paths = settings.LastPlaylist.ToArray();
+            if (!settings.RememberState) return;
+            List<string> saved = LoadLibraryPaths();
+            if (saved.Count == 0) return;
+            string[] paths = saved.ToArray();
             bool useCache = settings.UseCache;
             restorePending = true;
             UpdateEmptyState();
@@ -2619,8 +2671,21 @@ namespace MusicPlayer
                 List<Track> batch = new List<Track>();
                 try
                 {
+                    // 只恢复一部分，保证启动速度；从上次播放的歌曲附近开始，避免它被裁掉
                     int limit = Math.Min(paths.Length, 5000);
-                    for (int i = 0; i < limit; i++)
+                    int start = 0;
+                    if (paths.Length > limit)
+                    {
+                        for (int i = 0; i < paths.Length; i++)
+                        {
+                            if (string.Equals(paths[i], settings.LastTrack, StringComparison.OrdinalIgnoreCase))
+                            {
+                                start = Math.Max(0, Math.Min(i - limit / 2, paths.Length - limit));
+                                break;
+                            }
+                        }
+                    }
+                    for (int i = start; i < paths.Length && batch.Count < limit; i++)
                     {
                         string p = paths[i];
                         try { if (!File.Exists(p)) continue; }
@@ -2639,6 +2704,61 @@ namespace MusicPlayer
                         {
                             restorePending = false;
                             ApplyRestored(batch);
+                        });
+                        return;
+                    }
+                    catch { Thread.Sleep(200); }
+                }
+                restorePending = false;
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        // 换曲库文件位置时：用新文件里的列表替换当前曲库（后台读标签，界面不卡）
+        void RestoreLibraryFrom(List<string> paths)
+        {
+            if (paths == null || paths.Count == 0) return;
+            string[] arr = paths.ToArray();
+            bool useCache = settings.UseCache;
+            restorePending = true;
+            UpdateEmptyState();
+            IntPtr h = Handle;
+            if (h == IntPtr.Zero) restorePending = false;
+
+            Thread th = new Thread(delegate()
+            {
+                List<Track> batch = new List<Track>();
+                try
+                {
+                    int limit = Math.Min(arr.Length, 20000);
+                    for (int i = 0; i < limit; i++)
+                    {
+                        string p = arr[i];
+                        try { if (!File.Exists(p)) continue; }
+                        catch { continue; }
+                        Track t = Library.MakeTrack(p);
+                        Library.FillTags(t, useCache ? cache : null, settings);
+                        batch.Add(t);
+                    }
+                }
+                catch { }
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            restorePending = false;
+                            allTracks.Clear();
+                            view.Clear();
+                            knownPaths.Clear();
+                            knownKeys.Clear();
+                            playingTrack = null;
+                            allTracks.AddRange(batch);
+                            RebuildKnownIndex();
+                            ApplyFilter();
+                            SetStatus(string.Format("已切换到新的曲库文件（{0} 首）", batch.Count));
                         });
                         return;
                     }

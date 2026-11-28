@@ -19,7 +19,7 @@ namespace MusicPlayer
         NumericUpDown numMiniIdle;
         NumericUpDown numVolume, numSeek, numHistory, numSleep, numLyricsSize, numLyricsOpacity;
         ListBox lstFolders, lstExcludes, lstLyricsDirs;
-        TextBox txtExt, txtEngineResult, txtPlaylistFile;
+        TextBox txtExt, txtEngineResult, txtPlaylistFile, txtLibraryFile;
         FlatButton okBtn, cancelBtn, applyBtn;
         public bool RequestScan = false;
         public bool CacheCleared = false;
@@ -282,9 +282,9 @@ namespace MusicPlayer
             chkUpdate = AddCheck(p, "启动后自动检查新版本（每 24 小时最多一次）", 16, 194, 570, s.CheckUpdateOnStart);
             AddHint(p, "提示：扫描时只读取每个音乐文件的标签信息（几 KB），不会把整首音乐读入内存；播放时才按需读取。", 16, 228, 580, 40);
 
-            AddLabel(p, "歌单文件位置", 16, 278, 130);
-            txtPlaylistFile = AddText(p, 150, 276, 360, s.PlaylistFile);
-            FlatButton browsePl = AddPageButton(p, "浏览…", 518, 274, 68, false);
+            AddLabel(p, "歌单文件位置", 16, 276, 130);
+            txtPlaylistFile = AddText(p, 150, 274, 360, s.PlaylistFile);
+            FlatButton browsePl = AddPageButton(p, "浏览…", 518, 272, 68, false);
             browsePl.Click += delegate(object o, EventArgs e)
             {
                 SaveFileDialog d = new SaveFileDialog();
@@ -293,9 +293,23 @@ namespace MusicPlayer
                 try { d.InitialDirectory = Path.GetDirectoryName(s.ResolvePlaylistFile()); } catch { }
                 if (d.ShowDialog(this) == DialogResult.OK) txtPlaylistFile.Text = d.FileName;
             };
-            AddHint(p, "留空 = 默认位置 " + PlaylistStore.DefaultPath + "（不在程序目录里，换机器时可自定义到网盘 / 同步目录）。", 16, 306, 580, 40);
-            AddLabel(p, "界面字体", 16, 350, 120);
-            AddHint(p, "主题修改在重新打开程序后完全生效。", 150, 350, 440, 26);
+
+            AddLabel(p, "曲库文件位置", 16, 312, 130);
+            txtLibraryFile = AddText(p, 150, 310, 360, s.LibraryFile);
+            FlatButton browseLib = AddPageButton(p, "浏览…", 518, 308, 68, false);
+            browseLib.Click += delegate(object o, EventArgs e)
+            {
+                SaveFileDialog d = new SaveFileDialog();
+                d.Filter = "曲库文件 (*.json)|*.json";
+                d.FileName = "library.json";
+                try { d.InitialDirectory = Path.GetDirectoryName(s.ResolveLibraryFile()); } catch { }
+                if (d.ShowDialog(this) == DialogResult.OK) txtLibraryFile.Text = d.FileName;
+            };
+
+            AddHint(p, "留空 = 默认位置（歌单 " + PlaylistStore.DefaultPath + "，曲库 " + LibraryStore.DefaultPath +
+                "）。两者都不放在程序目录里，可自定义到网盘 / 同步目录。", 16, 346, 580, 40);
+            AddLabel(p, "界面字体", 16, 386, 120);
+            AddHint(p, "主题修改在重新打开程序后完全生效。", 150, 386, 440, 26);
             return p;
         }
 
@@ -595,6 +609,7 @@ namespace MusicPlayer
             if (lstLyricsDirs != null)
                 foreach (object o in lstLyricsDirs.Items) s.LyricsDirs.Add(Convert.ToString(o));
             if (txtPlaylistFile != null) s.PlaylistFile = txtPlaylistFile.Text.Trim();
+            if (txtLibraryFile != null) s.LibraryFile = txtLibraryFile.Text.Trim();
 
             s.Engine = EngineFromIndex(cboEngine.SelectedIndex);
 
