@@ -179,8 +179,7 @@ namespace MusicPlayer
                 {
                     EnsureLyrics();
                     lyricsForm.SetTrack(playlist.CurrentTrack);
-                    lyricsForm.Show();
-                    lyricsForm.BringToFront();
+                    SyncLyricsVisibility();
                 }
                 UpdateLyricsButton();
                 BuildMini();
@@ -2202,8 +2201,8 @@ namespace MusicPlayer
                     {
                         EnsureLyrics();
                         lyricsForm.ApplySettings();
-                        if (!lyricsForm.Visible) lyricsForm.Show();
                         lyricsForm.SetTrack(playlist.CurrentTrack);
+                        SyncLyricsVisibility();
                     }
                     else if (lyricsForm != null && !lyricsForm.IsDisposed)
                     {
@@ -2387,7 +2386,6 @@ namespace MusicPlayer
 
             miniMode = true;
             miniSince = DateTime.Now;
-            if (settings.LyricsEnabled && lyricsForm != null && !lyricsForm.IsDisposed) lyricsForm.Hide();
 
             int mw = S(300), mh = S(150);
             Point target = MiniTargetLocation();
@@ -2419,6 +2417,13 @@ namespace MusicPlayer
             mini.BringToFront();
 
             TopMost = true;
+            // 迷你窗下歌词照常显示（只有当前歌曲有歌词时才浮出），并自动避开迷你窗
+            if (settings.LyricsEnabled)
+            {
+                EnsureLyrics();
+                lyricsForm.SetTrack(playlist.CurrentTrack);
+                SyncLyricsVisibility();
+            }
             SetStatus(automatic ? "已自动收起为迷你窗（双击还原）" : "已进入迷你模式");
         }
 
@@ -2446,7 +2451,7 @@ namespace MusicPlayer
             if (restoreBoundsLoc.X != 0 || restoreBoundsLoc.Y != 0) Location = restoreBoundsLoc;
             if (restoreMaximized) WindowState = FormWindowState.Maximized;
 
-            if (settings.LyricsEnabled) { EnsureLyrics(); lyricsForm.SetTrack(playlist.CurrentTrack); lyricsForm.Show(); }
+            if (settings.LyricsEnabled) { EnsureLyrics(); lyricsForm.SetTrack(playlist.CurrentTrack); SyncLyricsVisibility(); }
             LayoutAll();
             BringToFront();
             Activate();
@@ -2509,10 +2514,38 @@ namespace MusicPlayer
             {
                 EnsureLyrics();
                 lyricsForm.SetTrack(t);
-                if (Visible && !lyricsForm.Visible) lyricsForm.Show();
-                UpdateLyricsButton();
+                SyncLyricsVisibility();
             }
             catch { }
+        }
+
+        // 主界面 / 迷你窗都要显示歌词；迷你窗下只有确实有歌词时才浮出，
+        // 并自动避开迷你窗，避免挡住播放控制。
+        void SyncLyricsVisibility()
+        {
+            if (lyricsForm == null || lyricsForm.IsDisposed) return;
+            bool want = settings.LyricsEnabled;
+            // 迷你窗空间有限：只有当前歌曲确实有歌词才浮出，避免空白条遮挡
+            if (want && miniMode && !lyricsForm.HasLyrics) want = false;
+
+            try
+            {
+                if (want)
+                {
+                    Rectangle avoid = Rectangle.Empty;
+                    if (miniMode && Visible && WindowState != FormWindowState.Minimized)
+                        avoid = new Rectangle(Location, Size);
+                    if (!lyricsForm.Visible) lyricsForm.Show();
+                    lyricsForm.PlaceSafely(avoid);
+                    lyricsForm.BringToFront();
+                }
+                else if (lyricsForm.Visible)
+                {
+                    lyricsForm.Hide();
+                }
+            }
+            catch { }
+            UpdateLyricsButton();
         }
 
         void ToggleLyrics()
@@ -2531,9 +2564,10 @@ namespace MusicPlayer
                     settings.LyricsEnabled = true;
                     lyricsForm.ApplySettings();
                     lyricsForm.SetTrack(playlist.CurrentTrack);
-                    lyricsForm.Show();
-                    lyricsForm.BringToFront();
-                    SetStatus("桌面歌词已开启：拖动可移动，双击可锁定（鼠标穿透）");
+                    SyncLyricsVisibility();
+                    SetStatus(lyricsForm.Visible
+                        ? "桌面歌词已开启：拖动可移动，拖边角可缩放，双击可锁定（鼠标穿透）"
+                        : "当前歌曲没有歌词：把同名 .lrc 放在歌曲旁边即可显示");
                 }
                 UpdateLyricsButton();
                 settings.Save(configPath);

@@ -407,15 +407,22 @@ namespace MusicPlayer
             AddHint(p, "25 - 100（数值越大越不透明）", 252, 90, 320, 26);
             chkLyricsLock = AddCheck(p, "锁定歌词（鼠标穿透，不挡住下面的操作）", 16, 124, 560, s.LyricsLocked);
 
-            FlatButton reset = AddPageButton(p, "复位歌词位置", 130, 158, 130, false);
+            FlatButton reset = AddPageButton(p, "复位歌词位置", 130, 158, 120, false);
             reset.Click += delegate(object o, EventArgs e)
             {
                 s.LyricsX = -1;
                 s.LyricsY = -1;
                 MessageBox.Show(this, "位置已复位，确定后歌词窗口会回到屏幕下方居中。", "提示");
             };
+            FlatButton resetSize = AddPageButton(p, "恢复默认大小", 258, 158, 120, false);
+            resetSize.Click += delegate(object o, EventArgs e)
+            {
+                s.LyricsW = 0;
+                s.LyricsH = 0;
+                MessageBox.Show(this, "大小已恢复为自动适配，确定后生效。", "提示");
+            };
 
-            AddHint(p, "用法：直接拖动歌词窗口可移动；双击歌词窗口可锁定/解锁（锁定时鼠标会穿透，不会挡住下面的操作）；右键歌词窗口可调字号、隐藏。", 16, 200, 580, 40);
+            AddHint(p, "用法：拖动歌词窗口可移动，拖动边角可自由缩放，双击可锁定/解锁（锁定时鼠标穿透）；右键可调字号、恢复默认大小、隐藏。迷你窗模式下歌词照常显示。", 16, 200, 580, 40);
             AddHint(p, "歌词来源：优先读取歌曲旁边的同名 .lrc 文件（支持 UTF-8 / GBK、双语对照行），没有 .lrc 时尝试读取音频内嵌歌词。", 16, 240, 580, 40);
 
             AddLabel(p, "额外歌词目录（歌曲旁边找不到 .lrc 时到这里找）", 16, 288, 570);

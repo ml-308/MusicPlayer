@@ -8,6 +8,7 @@ using System.Windows.Forms;
 namespace MusicPlayer
 {
     // ============ 桌面歌词浮窗（参考 Ever Play 的卡拉 OK 逐字高亮效果） ============
+    // 支持：拖动移动、拖动四边/四角缩放、右键菜单（字号 / 锁定 / 隐藏 / 恢复大小）
     public class LyricsForm : Form
     {
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -17,6 +18,8 @@ namespace MusicPlayer
         const int WS_EX_TRANSPARENT = 0x20;
         const int WS_EX_TOOLWINDOW = 0x80;
         const int WS_EX_NOACTIVATE = 0x08000000;
+
+        const int EdgeLeft = 1, EdgeRight = 2, EdgeTop = 4, EdgeBottom = 8;
 
         Settings settings;
         Theme T;
@@ -32,10 +35,18 @@ namespace MusicPlayer
         long posStamp;
         long lastDrawn = -1;
         bool locked;
+        int Sf = 96;
+
+        // 拖动 / 缩放状态
         bool dragging;
+        bool resizing;
+        int resizeEdge;
+        Rectangle resizeRect;
         Point dragStart;
         Point winStart;
-        int Sf = 96;
+        Point resizeCursorStart;
+        bool hovered;
+        int customW, customH;      // 0 = 自动尺寸
 
         Font fontMain, fontTrans, fontNext;
         Bitmap bgCache;
@@ -62,6 +73,9 @@ namespace MusicPlayer
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                    | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
+            customW = settings.LyricsW > 0 ? settings.LyricsW : 0;
+            customH = settings.LyricsH > 0 ? settings.LyricsH : 0;
+
             BuildFonts();
             ApplyOpacity();
             locked = settings.LyricsLocked;
@@ -86,6 +100,14 @@ namespace MusicPlayer
                 return cp;
             }
         }
+
+        // 这首歌是否真的有歌词（迷你窗模式据此决定是否浮出歌词条）
+        public bool HasLyrics
+        {
+            get { return lyrics != null && lyrics.Found && lyrics.Lines.Count > 0; }
+        }
+
+        public bool ResizedByUser { get { return customW > 0 && customH > 0; } }
 
         void BuildFonts()
         {
@@ -129,14 +151,41 @@ namespace MusicPlayer
             ApplyGeometry();
         }
 
+        // 自动高度（按最坏情况：当前句 + 翻译 + 下一句）
+        int ContentHeight()
+        {
+            return S(26) + fontMain.Height + S(6) + fontTrans.Height + S(6) + fontNext.Height + S(26);
+        }
+
+        int MinHeight() { return Math.Max(S(76), fontMain.Height + fontNext.Height + S(34)); }
+
+        int MinWidth() { return S(280); }
+
+        Rectangle HomeArea()
+        {
+            try
+            {
+                if (settings.LyricsX >= 0 && settings.LyricsY >= 0)
+                    return Screen.FromPoint(new Point(settings.LyricsX, settings.LyricsY)).WorkingArea;
+            }
+            catch { }
+            return Screen.PrimaryScreen.WorkingArea;
+        }
+
         public void ApplyGeometry()
         {
             Sf = DetectDpi();
             if (Sf <= 0) Sf = 96;
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            int w = Math.Min(S(1080), wa.Width - S(120));
-            if (w < S(460)) w = Math.Min(S(460), wa.Width - S(40));
-            int h = S(26) + fontMain.Height + S(6) + fontTrans.Height + S(6) + fontNext.Height + S(26);
+            Rectangle wa = HomeArea();
+
+            int defW = Math.Min(S(1080), wa.Width - S(120));
+            if (defW < S(460)) defW = Math.Min(S(460), wa.Width - S(40));
+            if (defW < MinWidth()) defW = MinWidth();
+
+            int w = customW > 0 ? customW : defW;
+            int h = customH > 0 ? customH : ContentHeight();
+            w = Math.Max(MinWidth(), Math.Min(w, Math.Max(MinWidth(), wa.Width - S(20))));
+            h = Math.Max(MinHeight(), Math.Min(h, Math.Max(MinHeight(), wa.Height - S(20))));
             Size = new Size(w, h);
 
             Point p;
@@ -145,22 +194,77 @@ namespace MusicPlayer
             else
                 p = new Point(wa.Left + (wa.Width - w) / 2, wa.Bottom - h - S(90));
 
-            // 保证在屏幕内
-            if (p.X < wa.Left - w / 2) p.X = wa.Left + S(20);
-            if (p.Y < wa.Top - h / 2) p.Y = wa.Top + S(20);
-            if (p.X > wa.Right - w / 2) p.X = wa.Right - w - S(20);
-            if (p.Y > wa.Bottom - S(20)) p.Y = wa.Bottom - h - S(20);
-            Location = p;
+            Location = ClampToScreen(p, wa, new Size(w, h));
             RebuildBg();
+        }
+
+        static Point ClampToScreen(Point p, Rectangle wa, Size size)
+        {
+            if (p.X < wa.Left) p.X = wa.Left;
+            if (p.Y < wa.Top) p.Y = wa.Top;
+            if (p.X + size.Width > wa.Right) p.X = Math.Max(wa.Left, wa.Right - size.Width);
+            if (p.Y + size.Height > wa.Bottom) p.Y = Math.Max(wa.Top, wa.Bottom - size.Height);
+            return p;
         }
 
         public void ApplySettings()
         {
+            // 设置页里可能改过尺寸（恢复到自动），这里同步一次
+            customW = settings.LyricsW > 0 ? settings.LyricsW : 0;
+            customH = settings.LyricsH > 0 ? settings.LyricsH : 0;
             BuildFonts();
             ApplyOpacity();
             ApplyGeometry();
             if (locked != settings.LyricsLocked) SetLocked(settings.LyricsLocked);
             Invalidate();
+        }
+
+        // 恢复默认（自动）尺寸
+        public void ResetSize()
+        {
+            customW = 0;
+            customH = 0;
+            settings.LyricsW = 0;
+            settings.LyricsH = 0;
+            ApplyGeometry();
+            if (PositionChanged != null) PositionChanged();
+        }
+
+        // 避免与迷你窗重叠，并保证整条歌词在屏幕内
+        public void PlaceSafely(Rectangle avoid)
+        {
+            if (!IsHandleCreated) return;
+            Rectangle wa = Screen.FromRectangle(Bounds).WorkingArea;
+            Rectangle r = Bounds;
+            bool moved = false;
+
+            if (!avoid.IsEmpty && r.IntersectsWith(avoid))
+            {
+                // 依次尝试：屏幕下方居中、屏幕上方居中、左侧居中、右侧居中
+                Rectangle[] cands = new Rectangle[] {
+                    new Rectangle(wa.Left + (wa.Width - Width) / 2, wa.Bottom - Height - S(80), Width, Height),
+                    new Rectangle(wa.Left + (wa.Width - Width) / 2, wa.Top + S(40), Width, Height),
+                    new Rectangle(wa.Left + S(40), wa.Top + (wa.Height - Height) / 2, Width, Height),
+                    new Rectangle(wa.Right - Width - S(40), wa.Top + (wa.Height - Height) / 2, Width, Height)
+                };
+                bool placed = false;
+                for (int i = 0; i < cands.Length; i++)
+                {
+                    if (!cands[i].IntersectsWith(avoid)) { r = cands[i]; placed = true; break; }
+                }
+                if (!placed) r = new Rectangle(wa.Left + (wa.Width - Width) / 2, wa.Bottom - Height - S(8), Width, Height);
+                moved = true;
+            }
+
+            Point clamped = ClampToScreen(r.Location, wa, Size);
+            if (!moved && clamped != r.Location) moved = true;
+            if (moved)
+            {
+                Location = clamped;
+                settings.LyricsX = Left;
+                settings.LyricsY = Top;
+                if (PositionChanged != null) PositionChanged();
+            }
         }
 
         void RebuildBg()
@@ -210,6 +314,7 @@ namespace MusicPlayer
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("字号增大", null, delegate(object o, EventArgs e) { ChangeFontSize(2); });
             m.Items.Add("字号减小", null, delegate(object o, EventArgs e) { ChangeFontSize(-2); });
+            m.Items.Add("恢复默认大小", null, delegate(object o, EventArgs e) { ResetSize(); });
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("隐藏歌词", null, delegate(object o, EventArgs e) { HideOverlay(); });
             m.Items.Add("打开设置", null, delegate(object o, EventArgs e) { if (Hidden != null) Hidden(); });
@@ -234,6 +339,7 @@ namespace MusicPlayer
                 else ex = ex & ~WS_EX_TRANSPARENT;
                 SetWindowLong(Handle, GWL_EXSTYLE, ex);
             }
+            Invalidate();
             if (LockChanged != null) LockChanged();
         }
 
@@ -309,40 +415,68 @@ namespace MusicPlayer
                 if (idx + 1 < lyrics.Lines.Count) next = lyrics.Lines[idx + 1];
             }
 
-            if (cur == null)
+            if (cur != null)
+            {
+                int contentH = fontMain.Height + S(6) + (hasTrans ? fontTrans.Height + S(6) : 0) + S(4) + fontNext.Height;
+                int y = (Height - contentH) / 2;
+                int slide = (int)Math.Round((1f - EaseOut(appear)) * S(10));
+
+                // 当前句：卡拉 OK 逐字高亮
+                Rectangle rMain = new Rectangle(pad, y, Math.Max(S(40), Width - pad * 2), fontMain.Height);
+                double prog = LineProgress(idx);
+                Color dim = Color.FromArgb(255, 138, 144, 158);
+                Color bright = Color.FromArgb(255, 255, 255, 255);
+                DrawKaraoke(g, cur.Text, fontMain, rMain, prog, dim, bright, slide);
+                y += fontMain.Height + S(6);
+
+                if (hasTrans)
+                {
+                    Rectangle rT = new Rectangle(pad, y, Math.Max(S(40), Width - pad * 2), fontTrans.Height);
+                    TextRenderer.DrawText(g, trans.Trans, fontTrans, rT,
+                        Color.FromArgb(255, 176, 184, 196),
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                    y += fontTrans.Height + S(6);
+                }
+                y += S(4);
+
+                if (next != null && next.Text.Trim().Length > 0)
+                {
+                    Rectangle rN = new Rectangle(pad, y, Math.Max(S(40), Width - pad * 2), fontNext.Height);
+                    TextRenderer.DrawText(g, next.Text, fontNext, rN,
+                        Color.FromArgb(255, 112, 118, 132),
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                }
+            }
+            else
             {
                 DrawNoLyrics(g, pad);
-                return;
             }
 
-            int contentH = fontMain.Height + S(6) + (hasTrans ? fontTrans.Height + S(6) : 0) + S(4) + fontNext.Height;
-            int y = (Height - contentH) / 2;
-            int slide = (int)Math.Round((1f - EaseOut(appear)) * S(10));
-
-            // 当前句：卡拉 OK 逐字高亮
-            Rectangle rMain = new Rectangle(pad, y, Width - pad * 2, fontMain.Height);
-            double prog = LineProgress(idx);
-            Color dim = Color.FromArgb(255, 138, 144, 158);
-            Color bright = Color.FromArgb(255, 255, 255, 255);
-            DrawKaraoke(g, cur.Text, fontMain, rMain, prog, dim, bright, slide);
-            y += fontMain.Height + S(6);
-
-            if (hasTrans)
+            // 未锁定时显示可拖动 / 可缩放的视觉提示
+            if (!locked)
             {
-                Rectangle rT = new Rectangle(pad, y, Width - pad * 2, fontTrans.Height);
-                TextRenderer.DrawText(g, trans.Trans, fontTrans, rT,
-                    Color.FromArgb(255, 176, 184, 196),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
-                y += fontTrans.Height + S(6);
+                if (hovered || resizing)
+                {
+                    using (Pen p = new Pen(Color.FromArgb(resizing ? 120 : 60, 255, 255, 255), 1))
+                    using (GraphicsPath path = Rounded(new Rectangle(0, 0, Width - 1, Height - 1), S(16)))
+                        g.DrawPath(p, path);
+                }
+                DrawGrip(g);
             }
-            y += S(4);
+        }
 
-            if (next != null && next.Text.Trim().Length > 0)
+        void DrawGrip(Graphics g)
+        {
+            int len = S(14), gap = S(4);
+            int x = Width - S(12);
+            int y = Height - S(12);
+            using (Pen p = new Pen(Color.FromArgb(resizing ? 220 : 120, 255, 255, 255), Math.Max(1f, (float)S(1))))
             {
-                Rectangle rN = new Rectangle(pad, y, Width - pad * 2, fontNext.Height);
-                TextRenderer.DrawText(g, next.Text, fontNext, rN,
-                    Color.FromArgb(255, 112, 118, 132),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                for (int i = 0; i < 3; i++)
+                {
+                    int off = i * gap;
+                    g.DrawLine(p, x - len + off, y - off, x - off, y - len + off);
+                }
             }
         }
 
@@ -426,22 +560,110 @@ namespace MusicPlayer
                 ? "暂无歌词 · 把同名 .lrc 放到 " + LyricsFolderHint(track) + " 即可显示"
                 : "双击主界面歌曲开始播放";
             int y = Height / 2 - fontNext.Height;
-            Rectangle r1 = new Rectangle(pad, y, Width - pad * 2, fontTrans.Height + S(4));
+            Rectangle r1 = new Rectangle(pad, y, Math.Max(S(40), Width - pad * 2), fontTrans.Height + S(4));
             TextRenderer.DrawText(g, title, fontTrans, r1, Color.FromArgb(255, 205, 210, 220),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
-            Rectangle r2 = new Rectangle(pad, y + fontTrans.Height + S(6), Width - pad * 2, fontNext.Height);
+            Rectangle r2 = new Rectangle(pad, y + fontTrans.Height + S(6), Math.Max(S(40), Width - pad * 2), fontNext.Height);
             TextRenderer.DrawText(g, sub, fontNext, r2, Color.FromArgb(255, 118, 124, 136),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         }
 
-        // ---------- 拖动 / 双击锁定 ----------
+        // ---------- 边角命中判定（拖动缩放） ----------
+        int EdgeAt(Point p)
+        {
+            if (locked) return 0;
+            int m = Math.Max(4, S(7));
+            int e = 0;
+            if (p.X <= m) e |= EdgeLeft;
+            if (p.X >= Width - m) e |= EdgeRight;
+            if (p.Y <= m) e |= EdgeTop;
+            if (p.Y >= Height - m) e |= EdgeBottom;
+            return e;
+        }
+
+        static Cursor CursorForEdge(int edge)
+        {
+            bool l = (edge & EdgeLeft) != 0, r = (edge & EdgeRight) != 0;
+            bool t = (edge & EdgeTop) != 0, b = (edge & EdgeBottom) != 0;
+            if ((l && t) || (r && b)) return Cursors.SizeNWSE;
+            if ((r && t) || (l && b)) return Cursors.SizeNESW;
+            if (l || r) return Cursors.SizeWE;
+            if (t || b) return Cursors.SizeNS;
+            return Cursors.SizeAll;      // 内部：可拖动
+        }
+
+        void ApplyResize()
+        {
+            Point p = Cursor.Position;
+            int dx = p.X - resizeCursorStart.X;
+            int dy = p.Y - resizeCursorStart.Y;
+            Rectangle r = resizeRect;
+            int minW = MinWidth(), minH = MinHeight();
+
+            if ((resizeEdge & EdgeLeft) != 0)
+            {
+                int nw = Math.Max(minW, r.Width - dx);
+                r.X = r.Right - nw;
+                r.Width = nw;
+            }
+            if ((resizeEdge & EdgeRight) != 0) r.Width = Math.Max(minW, r.Width + dx);
+            if ((resizeEdge & EdgeTop) != 0)
+            {
+                int nh = Math.Max(minH, r.Height - dy);
+                r.Y = r.Bottom - nh;
+                r.Height = nh;
+            }
+            if ((resizeEdge & EdgeBottom) != 0) r.Height = Math.Max(minH, r.Height + dy);
+
+            Rectangle wa = Screen.FromRectangle(r).WorkingArea;
+            r.Width = Math.Min(r.Width, Math.Max(minW, wa.Width));
+            r.Height = Math.Min(r.Height, Math.Max(minH, wa.Height));
+            if (r.Right > wa.Right) r.X = Math.Max(wa.Left, wa.Right - r.Width);
+            if (r.Bottom > wa.Bottom) r.Y = Math.Max(wa.Top, wa.Bottom - r.Height);
+            if (r.X < wa.Left) { r.Width = Math.Max(minW, r.Right - wa.Left); r.X = wa.Left; }
+            if (r.Y < wa.Top) { r.Height = Math.Max(minH, r.Bottom - wa.Top); r.Y = wa.Top; }
+
+            Bounds = r;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hovered = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (!dragging && !resizing)
+            {
+                hovered = false;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
+            base.OnMouseLeave(e);
+        }
+
+        // ---------- 拖动 / 缩放 / 双击锁定 ----------
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Left && !locked)
             {
-                dragging = true;
-                dragStart = Cursor.Position;
-                winStart = Location;
+                int edge = EdgeAt(e.Location);
+                if (edge != 0)
+                {
+                    resizing = true;
+                    resizeEdge = edge;
+                    resizeRect = Bounds;
+                    resizeCursorStart = Cursor.Position;
+                }
+                else
+                {
+                    dragging = true;
+                    movedByUser = false;
+                    dragStart = Cursor.Position;
+                    winStart = Location;
+                }
                 Capture = true;
             }
             base.OnMouseDown(e);
@@ -449,29 +671,63 @@ namespace MusicPlayer
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            if (dragging)
+            if (resizing)
+            {
+                ApplyResize();
+            }
+            else if (dragging)
             {
                 Point p = Cursor.Position;
-                Location = new Point(winStart.X + (p.X - dragStart.X), winStart.Y + (p.Y - dragStart.Y));
+                int dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
+                if (Math.Abs(dx) > 2 || Math.Abs(dy) > 2) movedByUser = true;
+                Location = new Point(winStart.X + dx, winStart.Y + dy);
+            }
+            else
+            {
+                Cursor = CursorForEdge(EdgeAt(e.Location));
             }
             base.OnMouseMove(e);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
-            if (dragging)
+            bool changed = false;
+            if (resizing)
+            {
+                resizing = false;
+                Capture = false;
+                customW = Width;
+                customH = Height;
+                settings.LyricsW = customW;
+                settings.LyricsH = customH;
+                suppressDoubleClickUntil = Environment.TickCount + 450;
+                changed = true;
+            }
+            else if (dragging)
             {
                 dragging = false;
                 Capture = false;
                 settings.LyricsX = Left;
                 settings.LyricsY = Top;
+                if (movedByUser) suppressDoubleClickUntil = Environment.TickCount + 450;
+                changed = true;
+            }
+            if (changed)
+            {
+                hovered = true;
+                Invalidate();
                 if (PositionChanged != null) PositionChanged();
             }
             base.OnMouseUp(e);
         }
 
+        bool movedByUser;
+        int suppressDoubleClickUntil;
+
         protected override void OnDoubleClick(EventArgs e)
         {
+            // 刚拖过 / 缩放过时不触发锁定，避免「拖一下就锁住」
+            if (Environment.TickCount < suppressDoubleClickUntil) return;
             SetLocked(!locked);
             base.OnDoubleClick(e);
         }

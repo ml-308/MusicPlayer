@@ -272,6 +272,7 @@ namespace MusicPlayer
         public int LyricsOpacity = 88;
         public bool LyricsLocked = false;
         public int LyricsX = -1, LyricsY = -1;
+        public int LyricsW = 0, LyricsH = 0;       // 0 = 自动尺寸（用户拖动边框后可自定义）
         public int WindowX = -1, WindowY = -1, WindowW = 1080, WindowH = 680;
         public bool MiniAuto = true;               // 播放时无操作自动收起为迷你窗
         public int MiniIdleSeconds = 20;           // 判定“无操作”的秒数
@@ -323,6 +324,8 @@ namespace MusicPlayer
                 s.LyricsLocked = Json.GetBool(d, "lyricsLocked", s.LyricsLocked);
                 s.LyricsX = Json.GetInt(d, "lyricsX", -1);
                 s.LyricsY = Json.GetInt(d, "lyricsY", -1);
+                s.LyricsW = Json.GetInt(d, "lyricsW", 0);
+                s.LyricsH = Json.GetInt(d, "lyricsH", 0);
                 s.WindowX = Json.GetInt(d, "winX", -1);
                 s.WindowY = Json.GetInt(d, "winY", -1);
                 s.WindowW = Json.GetInt(d, "winW", 1080);
@@ -431,6 +434,8 @@ namespace MusicPlayer
                 d["lyricsLocked"] = LyricsLocked;
                 d["lyricsX"] = LyricsX;
                 d["lyricsY"] = LyricsY;
+                d["lyricsW"] = LyricsW;
+                d["lyricsH"] = LyricsH;
                 d["winX"] = WindowX;
                 d["winY"] = WindowY;
                 d["winW"] = WindowW;
