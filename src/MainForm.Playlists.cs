@@ -10,6 +10,43 @@ namespace MusicPlayer
     // ============ 歌单：数据操作与侧边栏导航（MainForm 分部类） ============
     public partial class MainForm
     {
+        // 歌单从独立文件读取（默认在 %LOCALAPPDATA%\LightMusicPlayer\playlists.json）
+        void LoadPlaylistsFromStore()
+        {
+            try
+            {
+                string file = settings.ResolvePlaylistFile();
+                List<PlaylistDef> list = PlaylistStore.Load(file);
+                if (list.Count == 0 && settings.Playlists.Count > 0)
+                {
+                    // 旧版本把歌单写在 config.json 里，首次升级时迁移过去
+                    list = settings.Playlists;
+                    PlaylistStore.Save(file, list);
+                }
+                settings.Playlists = list;
+            }
+            catch { }
+        }
+
+        bool SavePlaylists()
+        {
+            try
+            {
+                return PlaylistStore.Save(settings.ResolvePlaylistFile(), settings.Playlists);
+            }
+            catch { return false; }
+        }
+
+        void ApplyLyricsDirs()
+        {
+            try
+            {
+                LyricLoader.ExtraDirs = new List<string>(settings.LyricsDirs);
+                LyricLoader.ClearCache();
+            }
+            catch { }
+        }
+
         void RefreshActivePaths()
         {
             PlaylistDef pd = settings.FindPlaylist(activePlaylistName);
@@ -30,6 +67,7 @@ namespace MusicPlayer
             RefreshActivePaths();
             ApplyFilter();
             MarkPlaylistNav();
+            SavePlaylists();
             settings.Save(configPath);
             SetStatus(activePlaylistName.Length == 0 ? "正在显示全部歌曲" : "歌单：" + activePlaylistName);
         }
@@ -135,6 +173,7 @@ namespace MusicPlayer
             PlaylistDef pd = new PlaylistDef(name);
             AddSelectedPaths(pd);
             settings.Playlists.Add(pd);
+            SavePlaylists();
             settings.Save(configPath);
             RebuildPlaylistNav();
             SelectPlaylist(name);
@@ -177,6 +216,7 @@ namespace MusicPlayer
             AddSelectedPaths(pd);
             int added = pd.Paths.Count - before;
             if (added <= 0) { SetStatus("所选歌曲已经在歌单「" + name + "」里了"); return; }
+            SavePlaylists();
             settings.Save(configPath);
             RebuildPlaylistNav();
             if (string.Equals(activePlaylistName, name, StringComparison.Ordinal))
@@ -197,6 +237,7 @@ namespace MusicPlayer
             if (kill.Count == 0) return;
             int n = pd.Paths.RemoveAll(delegate(string p) { return kill.Contains(p); });
             if (n <= 0) return;
+            SavePlaylists();
             settings.Save(configPath);
             RebuildPlaylistNav();
             RefreshActivePaths();
@@ -213,6 +254,7 @@ namespace MusicPlayer
             List<string> ps = new List<string>();
             for (int i = 0; i < view.Count; i++) ps.Add(view[i].Path);
             pd.Paths = ps;
+            SavePlaylists();
             settings.Save(configPath);
             RebuildPlaylistNav();
             if (string.Equals(activePlaylistName, name, StringComparison.Ordinal))
@@ -235,6 +277,7 @@ namespace MusicPlayer
             pd.Name = nn;
             if (string.Equals(activePlaylistName, name, StringComparison.Ordinal)) activePlaylistName = nn;
             settings.ActivePlaylist = activePlaylistName;
+            SavePlaylists();
             settings.Save(configPath);
             RebuildPlaylistNav();
             UpdateStatus();
@@ -250,6 +293,7 @@ namespace MusicPlayer
             settings.Playlists.Remove(pd);
             if (string.Equals(activePlaylistName, name, StringComparison.Ordinal)) activePlaylistName = "";
             settings.ActivePlaylist = activePlaylistName;
+            SavePlaylists();
             settings.Save(configPath);
             RefreshActivePaths();
             RebuildPlaylistNav();

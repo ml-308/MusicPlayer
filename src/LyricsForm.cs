@@ -401,10 +401,30 @@ namespace MusicPlayer
             }
         }
 
+        // 提示歌词应该放在哪个目录：优先歌曲目录，其次第一个额外歌词目录
+        static string LyricsFolderHint(Track t)
+        {
+            try
+            {
+                string dir = System.IO.Path.GetDirectoryName(t.Path);
+                if (!string.IsNullOrEmpty(dir)) return dir;
+            }
+            catch { }
+            try
+            {
+                if (LyricLoader.ExtraDirs != null && LyricLoader.ExtraDirs.Count > 0)
+                    return LyricLoader.ExtraDirs[0];
+            }
+            catch { }
+            return "歌曲所在文件夹";
+        }
+
         void DrawNoLyrics(Graphics g, int pad)
         {
             string title = track != null ? track.DisplayTitle : "未在播放";
-            string sub = (track != null) ? "暂无歌词 · 把同名 .lrc 文件放在歌曲旁边即可显示" : "双击主界面歌曲开始播放";
+            string sub = (track != null)
+                ? "暂无歌词 · 把同名 .lrc 放到 " + LyricsFolderHint(track) + " 即可显示"
+                : "双击主界面歌曲开始播放";
             int y = Height / 2 - fontNext.Height;
             Rectangle r1 = new Rectangle(pad, y, Width - pad * 2, fontTrans.Height + S(4));
             TextRenderer.DrawText(g, title, fontTrans, r1, Color.FromArgb(255, 205, 210, 220),

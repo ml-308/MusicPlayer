@@ -63,7 +63,98 @@ namespace MusicPlayer
             catch { }
             finally { if (fs != null) try { fs.Close(); } catch { } }
             t.Any = true;
+            Normalize(t);
             return t;
+        }
+
+        // ================= 文字整理：乱码修复 + 空白整理 + 常见脏标签清理 =================
+        static readonly string[] JunkArtists = new string[] {
+            "unknown", "unknown artist", "unknownartist", "various", "various artists",
+            "va", "n/a", "na", "none", "未 知", "未知", "未知艺术家", "未知歌手", "佚名"
+        };
+
+        static bool IsJunk(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return true;
+            string k = s.Trim().ToLowerInvariant();
+            for (int i = 0; i < JunkArtists.Length; i++)
+                if (k == JunkArtists[i]) return true;
+            return false;
+        }
+
+        static void Normalize(TagInfo t)
+        {
+            if (t == null) return;
+            t.Title = TextDecode.Tidy(TextDecode.Fix(t.Title));
+            t.Artist = TextDecode.Tidy(TextDecode.Fix(t.Artist));
+            t.Album = TextDecode.Tidy(TextDecode.Fix(t.Album));
+            t.AlbumArtist = TextDecode.Tidy(TextDecode.Fix(t.AlbumArtist));
+            t.Genre = TextDecode.Tidy(TextDecode.Fix(t.Genre));
+            t.Lyrics = TextDecode.Fix(t.Lyrics ?? "").Trim();
+
+            if (IsJunk(t.AlbumArtist)) t.AlbumArtist = "";
+            if (IsJunk(t.Artist)) t.Artist = "";
+            if (IsJunk(t.Title)) t.Title = "";
+            if (t.Artist.Length == 0 && t.AlbumArtist.Length > 0) t.Artist = t.AlbumArtist;
+
+            SplitArtistTitle(t);
+            t.Title = Library.StripLeadingTrackNumber(t.Title);
+            t.Artist = Library.StripLeadingTrackNumber(t.Artist);
+            if (IsJunk(t.Artist)) t.Artist = "";
+        }
+
+        // 只有一侧为空时才拆 "艺术家 - 标题"，避免误伤本身带连字符的歌名
+        static void SplitArtistTitle(TagInfo t)
+        {
+            if (t.Artist.Length == 0 && t.Title.Length > 3)
+            {
+                int at;
+                string left, right;
+                if (SplitDash(t.Title, out left, out right))
+                {
+                    t.Artist = left;
+                    t.Title = right;
+                }
+                else if ((at = t.Title.IndexOf(':') ) > 0 && at < t.Title.Length - 2 && at <= 40)
+                {
+                    // 形如 "周杰伦: 晴天"
+                    string a = t.Title.Substring(0, at).Trim();
+                    string b = t.Title.Substring(at + 1).Trim();
+                    if (a.Length > 0 && b.Length > 2 && a.IndexOf(' ') < 0)
+                    {
+                        t.Artist = a;
+                        t.Title = b;
+                    }
+                }
+            }
+            else if (t.Title.Length == 0 && t.Artist.Length > 3)
+            {
+                string left, right;
+                if (SplitDash(t.Artist, out left, out right) && right.Length > 1)
+                {
+                    t.Artist = left;
+                    t.Title = right;
+                }
+            }
+        }
+
+        static bool SplitDash(string s, out string left, out string right)
+        {
+            left = ""; right = "";
+            if (string.IsNullOrEmpty(s)) return false;
+            string[] seps = new string[] { " - ", " – ", " — ", "－", " —", " –" };
+            for (int i = 0; i < seps.Length; i++)
+            {
+                int at = s.IndexOf(seps[i], StringComparison.Ordinal);
+                if (at <= 0 || at + seps[i].Length >= s.Length) continue;
+                string a = s.Substring(0, at).Trim();
+                string b = s.Substring(at + seps[i].Length).Trim();
+                if (a.Length == 0 || b.Length == 0) continue;
+                if (a.Length > 60 || b.Length > 120) continue;
+                left = a; right = b;
+                return true;
+            }
+            return false;
         }
 
         // 只读取封面（用于播放时按需加载，避免扫描时全部读入内存）
@@ -101,7 +192,7 @@ namespace MusicPlayer
         static int SyncSafe(byte[] b, int p) { return ((b[p] & 0x7f) << 21) | ((b[p + 1] & 0x7f) << 14) | ((b[p + 2] & 0x7f) << 7) | (b[p + 3] & 0x7f); }
         static string Ascii(byte[] b, int p, int n) { StringBuilder sb = new StringBuilder(); for (int i = 0; i < n && p + i < b.Length; i++) { char c = (char)b[p + i]; if (c == '\0') break; sb.Append(c); } return sb.ToString(); }
         static string Latin1(byte[] b, int p, int n) { return Encoding.GetEncoding(28591).GetString(b, p, Math.Max(0, Math.Min(n, b.Length - p))); }
-        static string Utf8(byte[] b, int p, int n) { return Encoding.UTF8.GetString(b, p, Math.Max(0, Math.Min(n, b.Length - p))); }
+        static string Utf8(byte[] b, int p, int n) { return TextDecode.Guess(b, p, Math.Max(0, Math.Min(n, b.Length - p))); }
         static bool Match(byte[] b, int p, string s) { if (p + s.Length > b.Length) return false; for (int i = 0; i < s.Length; i++) if (b[p + i] != (byte)s[i]) return false; return true; }
 
         static string DecodeText(byte[] d, int p, out int next)
@@ -112,9 +203,10 @@ namespace MusicPlayer
             int q = p + 1;
             if (enc == 0)
             {
+                // ID3v2 的 0 号编码名义上是 Latin-1，实际大量标签写的是 GBK / Big5 / Shift-JIS
                 int e = q; while (e < d.Length && d[e] != 0) e++;
                 next = e + 1;
-                return Latin1(d, q, e - q);
+                return TextDecode.Guess(d, q, e - q);
             }
             if (enc == 1 || enc == 2)
             {
@@ -160,7 +252,7 @@ namespace MusicPlayer
             if (s == null) return "";
             int n = s.IndexOf('\0');
             if (n >= 0) s = s.Substring(0, n);
-            return s.Trim();
+            return TextDecode.Tidy(TextDecode.Fix(s));
         }
 
         // ---------------- ID3v2 ----------------

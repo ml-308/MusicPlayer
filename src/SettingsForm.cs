@@ -18,8 +18,8 @@ namespace MusicPlayer
         CheckBox chkMiniAuto, chkMiniCorner;
         NumericUpDown numMiniIdle;
         NumericUpDown numVolume, numSeek, numHistory, numSleep, numLyricsSize, numLyricsOpacity;
-        ListBox lstFolders, lstExcludes;
-        TextBox txtExt, txtEngineResult;
+        ListBox lstFolders, lstExcludes, lstLyricsDirs;
+        TextBox txtExt, txtEngineResult, txtPlaylistFile;
         FlatButton okBtn, cancelBtn, applyBtn;
         public bool RequestScan = false;
         public bool CacheCleared = false;
@@ -280,9 +280,22 @@ namespace MusicPlayer
             chkTray = AddCheck(p, "点击关闭按钮时最小化到系统托盘", 16, 138, 570, s.MinimizeToTrayInstead);
             chkCache = AddCheck(p, "使用扫描缓存（第二次扫描明显更快）", 16, 166, 570, s.UseCache);
             chkUpdate = AddCheck(p, "启动后自动检查新版本（每 24 小时最多一次）", 16, 194, 570, s.CheckUpdateOnStart);
-            AddHint(p, "提示：扫描时只读取每个音乐文件的标签信息（几 KB），不会把整首音乐读入内存；播放时才按需读取。", 16, 228, 580, 48);
-            AddLabel(p, "界面字体", 16, 284, 120);
-            AddHint(p, "主题修改在重新打开程序后完全生效。", 150, 284, 440, 26);
+            AddHint(p, "提示：扫描时只读取每个音乐文件的标签信息（几 KB），不会把整首音乐读入内存；播放时才按需读取。", 16, 228, 580, 40);
+
+            AddLabel(p, "歌单文件位置", 16, 278, 130);
+            txtPlaylistFile = AddText(p, 150, 276, 360, s.PlaylistFile);
+            FlatButton browsePl = AddPageButton(p, "浏览…", 518, 274, 68, false);
+            browsePl.Click += delegate(object o, EventArgs e)
+            {
+                SaveFileDialog d = new SaveFileDialog();
+                d.Filter = "歌单文件 (*.json)|*.json";
+                d.FileName = "playlists.json";
+                try { d.InitialDirectory = Path.GetDirectoryName(s.ResolvePlaylistFile()); } catch { }
+                if (d.ShowDialog(this) == DialogResult.OK) txtPlaylistFile.Text = d.FileName;
+            };
+            AddHint(p, "留空 = 默认位置 " + PlaylistStore.DefaultPath + "（不在程序目录里，换机器时可自定义到网盘 / 同步目录）。", 16, 306, 580, 40);
+            AddLabel(p, "界面字体", 16, 350, 120);
+            AddHint(p, "主题修改在重新打开程序后完全生效。", 150, 350, 440, 26);
             return p;
         }
 
@@ -402,8 +415,26 @@ namespace MusicPlayer
                 MessageBox.Show(this, "位置已复位，确定后歌词窗口会回到屏幕下方居中。", "提示");
             };
 
-            AddHint(p, "用法：直接拖动歌词窗口可移动；双击歌词窗口可锁定/解锁（锁定时鼠标会穿透，不会挡住下面的操作）；右键歌词窗口可调字号、隐藏。", 16, 202, 580, 48);
-            AddHint(p, "歌词来源：优先读取歌曲旁边的同名 .lrc 文件（支持 UTF-8 / GBK、双语对照行），没有 .lrc 时尝试读取音频内嵌歌词。", 16, 258, 580, 48);
+            AddHint(p, "用法：直接拖动歌词窗口可移动；双击歌词窗口可锁定/解锁（锁定时鼠标会穿透，不会挡住下面的操作）；右键歌词窗口可调字号、隐藏。", 16, 200, 580, 40);
+            AddHint(p, "歌词来源：优先读取歌曲旁边的同名 .lrc 文件（支持 UTF-8 / GBK、双语对照行），没有 .lrc 时尝试读取音频内嵌歌词。", 16, 240, 580, 40);
+
+            AddLabel(p, "额外歌词目录（歌曲旁边找不到 .lrc 时到这里找）", 16, 288, 570);
+            lstLyricsDirs = AddList(p, 16, 314, 430, 96);
+            foreach (string d in s.LyricsDirs) lstLyricsDirs.Items.Add(d);
+            FlatButton addLy = AddPageButton(p, "添加目录", 456, 314, 130, false);
+            addLy.Click += delegate(object o, EventArgs e)
+            {
+                FolderBrowserDialog d = new FolderBrowserDialog();
+                d.Description = "选择存放 .lrc 歌词的目录";
+                if (d.ShowDialog(this) == DialogResult.OK)
+                    if (!lstLyricsDirs.Items.Contains(d.SelectedPath)) lstLyricsDirs.Items.Add(d.SelectedPath);
+            };
+            FlatButton delLy = AddPageButton(p, "移除选中", 456, 352, 130, false);
+            delLy.Click += delegate(object o, EventArgs e)
+            {
+                while (lstLyricsDirs.SelectedIndices.Count > 0) lstLyricsDirs.Items.RemoveAt(lstLyricsDirs.SelectedIndices[0]);
+            };
+            AddHint(p, "列表里的目录会依次查找同名 .lrc；在歌曲列表右键「显示歌词文件所在目录」可查看实际使用的歌词。", 16, 416, 580, 40);
             return p;
         }
 
@@ -552,6 +583,11 @@ namespace MusicPlayer
             s.LyricsFontSize = (int)numLyricsSize.Value;
             s.LyricsOpacity = (int)numLyricsOpacity.Value;
             s.LyricsLocked = chkLyricsLock.Checked;
+
+            s.LyricsDirs = new List<string>();
+            if (lstLyricsDirs != null)
+                foreach (object o in lstLyricsDirs.Items) s.LyricsDirs.Add(Convert.ToString(o));
+            if (txtPlaylistFile != null) s.PlaylistFile = txtPlaylistFile.Text.Trim();
 
             s.Engine = EngineFromIndex(cboEngine.SelectedIndex);
 

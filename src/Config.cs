@@ -245,6 +245,8 @@ namespace MusicPlayer
         public List<PlaylistDef> Playlists = new List<PlaylistDef>();
         public string ActivePlaylist = "";         // 空 = 全部歌曲
         public bool CheckUpdateOnStart = true;     // 启动后自动检查新版本
+        public string PlaylistFile = "";           // 空 = 默认位置（不放在程序目录里）
+        public List<string> LyricsDirs = new List<string>();   // 额外的 .lrc 搜索目录
         public List<string> Folders = new List<string>();
         public List<string> ExcludeDirs = new List<string>();
         public List<string> Extensions = DefaultExtensions();
@@ -336,6 +338,8 @@ namespace MusicPlayer
                 s.Playlists = LoadPlaylists(d);
                 s.ActivePlaylist = Json.GetStr(d, "activePlaylist", "");
                 s.CheckUpdateOnStart = Json.GetBool(d, "checkUpdate", true);
+                s.PlaylistFile = Json.GetStr(d, "playlistFile", "");
+                s.LyricsDirs = Json.GetStrList(d, "lyricsDirs");
             }
             catch { }
             return s;
@@ -381,6 +385,22 @@ namespace MusicPlayer
             return null;
         }
 
+        // 歌单默认存在用户目录，避免散落在程序文件夹（便携包解压到哪里都不会被写脏）
+        public string ResolvePlaylistFile()
+        {
+            string f = PlaylistFile;
+            if (!string.IsNullOrEmpty(f))
+            {
+                try
+                {
+                    if (Path.IsPathRooted(f)) return f;
+                    return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, f);
+                }
+                catch { }
+            }
+            return PlaylistStore.DefaultPath;
+        }
+
         public void Save(string file)
         {
             try
@@ -423,9 +443,12 @@ namespace MusicPlayer
                 d["lastTrack"] = LastTrack;
                 d["lastPos"] = LastPositionMs;
                 d["lastPlaylist"] = LastPlaylist;
-                d["playlists"] = PlaylistsToJson(Playlists);
+                // 歌单内容单独存到 PlaylistFile，这里只保留占位数组以兼容旧版本
+                d["playlists"] = new List<object>();
                 d["activePlaylist"] = ActivePlaylist;
                 d["checkUpdate"] = CheckUpdateOnStart;
+                d["playlistFile"] = PlaylistFile;
+                d["lyricsDirs"] = LyricsDirs;
                 string dir = Path.GetDirectoryName(file);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllText(file, Json.Encode(d), new UTF8Encoding(true));
@@ -434,5 +457,83 @@ namespace MusicPlayer
         }
 
         public static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    }
+
+    // ============ 歌单文件（独立于程序目录，路径可自定义） ============
+    public static class PlaylistStore
+    {
+        public const string FileName = "playlists.json";
+
+        public static string DefaultDir
+        {
+            get
+            {
+                try
+                {
+                    return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LightMusicPlayer");
+                }
+                catch { return Path.GetTempPath(); }
+            }
+        }
+
+        public static string DefaultPath { get { return Path.Combine(DefaultDir, FileName); } }
+
+        public static List<PlaylistDef> Load(string file)
+        {
+            List<PlaylistDef> res = new List<PlaylistDef>();
+            try
+            {
+                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return res;
+                Dictionary<string, object> root = Json.AsObj(Json.Decode(File.ReadAllText(file, Encoding.UTF8)));
+                if (root == null) return res;
+                List<object> arr = null;
+                if (root.ContainsKey("playlists")) arr = root["playlists"] as List<object>;
+                if (arr == null)
+                {
+                    // 兼容根节点就是数组的写法
+                    arr = Json.Decode(File.ReadAllText(file, Encoding.UTF8)) as List<object>;
+                }
+                if (arr == null) return res;
+                foreach (object o in arr)
+                {
+                    Dictionary<string, object> od = Json.AsObj(o);
+                    if (od == null) continue;
+                    PlaylistDef p = new PlaylistDef();
+                    p.Name = Json.GetStr(od, "name", "");
+                    p.Paths = Json.GetStrList(od, "tracks");
+                    if (p.Name.Length > 0) res.Add(p);
+                }
+            }
+            catch { }
+            return res;
+        }
+
+        public static bool Save(string file, List<PlaylistDef> list)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(file)) return false;
+                string dir = Path.GetDirectoryName(file);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+                List<object> arr = new List<object>();
+                if (list != null)
+                {
+                    foreach (PlaylistDef p in list)
+                    {
+                        Dictionary<string, object> d = new Dictionary<string, object>();
+                        d["name"] = p.Name;
+                        d["tracks"] = p.Paths;
+                        arr.Add(d);
+                    }
+                }
+                Dictionary<string, object> root = new Dictionary<string, object>();
+                root["version"] = 1;
+                root["playlists"] = arr;
+                File.WriteAllText(file, Json.Encode(root), new UTF8Encoding(true));
+                return true;
+            }
+            catch { return false; }
+        }
     }
 }

@@ -16,6 +16,7 @@ namespace MusicPlayer
     {
         void MiniToggleExpanded();
         void MiniClose();
+        string MiniTrackPath { get; }
         string MiniTrackTitle { get; }
         string MiniTrackInfo { get; }
         bool MiniIsPlaying { get; }
@@ -47,6 +48,7 @@ namespace MusicPlayer
 
         bool expanded = false;
         Point targetLocation = Point.Empty;
+        string shownPath = "";     // 用于检测换歌：换歌后进度必须归零
 
         int S(int v) { return (int)Math.Round(v * (Sf / 96.0)); }
 
@@ -290,12 +292,34 @@ namespace MusicPlayer
             btnPlay.IsAccent = host.MiniIsPlaying;
             btnTop.IsAccent = host.MiniAlwaysOnTop;
 
+            string path = host.MiniTrackPath ?? "";
+            bool trackChanged = !string.Equals(path, shownPath, StringComparison.OrdinalIgnoreCase);
             long dur = host.MiniDurationMs;
             long pos = host.MiniPositionMs;
-            seek.DurationMs = dur;
-            seek.PositionMs = pos;
-            lblTime.Text = Library.FormatDuration(pos / 1000.0) + " / " + Library.FormatDuration(dur / 1000.0);
+
+            if (trackChanged)
+            {
+                // 换歌瞬间旧曲目的播放位置可能还没清零，先强制归零再刷新
+                shownPath = path;
+                ResetProgress(dur);
+            }
+            else
+            {
+                if (dur > 0) seek.DurationMs = dur;
+                if (pos < 0 || pos > dur + 500) pos = 0;
+                seek.PositionMs = pos;
+                lblTime.Text = Library.FormatDuration(pos / 1000.0) + " / " + Library.FormatDuration(dur / 1000.0);
+            }
             Invalidate();
+        }
+
+        // 换歌调用：进度、时长、时间文字一起归零
+        public void ResetProgress(long durationMs)
+        {
+            seek.DurationMs = durationMs;
+            seek.PositionMs = 0;
+            seek.Invalidate();
+            lblTime.Text = "00:00 / " + (durationMs > 0 ? Library.FormatDuration(durationMs / 1000.0) : "00:00");
         }
 
         public void SetCover(Image img)

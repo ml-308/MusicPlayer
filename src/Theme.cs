@@ -236,7 +236,7 @@ namespace MusicPlayer
 
         void EnsureGlyphFont()
         {
-            float want = Math.Max(8f, Math.Min(22f, Height / 3.0f));
+            float want = Math.Max(9f, Math.Min(20f, Height * 0.36f));
             if (glyphFont == null || Math.Abs(glyphFont.Size - want) > 0.4f)
             {
                 if (glyphFont != null) glyphFont.Dispose();
@@ -468,12 +468,14 @@ namespace MusicPlayer
             if (ratio > 1) ratio = 1;
             int fx = left + (int)Math.Round((right - left) * ratio);
 
-            Color groove = active ? Draw.Lighten(T.Groove) : T.Groove;
+            // 轨道与进度、圆点全部跟随主题色
+            Color groove = Draw.Blend(T.ListBack, Enabled ? T.Accent : T.SubText, active ? 0.28 : 0.18);
             using (SolidBrush b = new SolidBrush(groove))
                 Draw.FillRounded(g, b, new Rectangle(left, cy - grooveH / 2, right - left, grooveH), grooveH / 2);
             if (fx > left)
             {
-                using (SolidBrush b = new SolidBrush(Enabled ? T.Accent : T.SubText))
+                Color filled = Enabled ? (active ? Draw.Lighten(T.Accent) : T.Accent) : Draw.Blend(T.Accent, T.SubText, 0.6);
+                using (SolidBrush b = new SolidBrush(filled))
                     Draw.FillRounded(g, b, new Rectangle(left, cy - grooveH / 2, fx - left, grooveH), grooveH / 2);
             }
 
@@ -482,9 +484,11 @@ namespace MusicPlayer
             {
                 int r = active ? 6 : 5;
                 int kx = Math.Max(left + r, Math.Min(right - r, fx));
-                using (SolidBrush b = new SolidBrush(Color.White)) g.FillEllipse(b, kx - r, cy - r, r * 2, r * 2);
-                using (Pen p = new Pen(T.Accent, Math.Max(1f, r / 3f)))
-                    g.DrawEllipse(p, kx - r + 1, cy - r + 1, r * 2 - 2, r * 2 - 2);
+                // 圆点外圈用主题强调色，内部填充面板底色，浅色/深色主题都能看清
+                using (SolidBrush b = new SolidBrush(T.Accent)) g.FillEllipse(b, kx - r, cy - r, r * 2, r * 2);
+                int ir = Math.Max(1, r - 3);
+                using (SolidBrush b = new SolidBrush(T.Panel)) g.FillEllipse(b, kx - ir, cy - ir, ir * 2, ir * 2);
+                using (SolidBrush b = new SolidBrush(T.Accent)) g.FillEllipse(b, kx - 2, cy - 2, 4, 4);
             }
         }
     }

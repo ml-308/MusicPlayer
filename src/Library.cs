@@ -37,9 +37,9 @@ namespace MusicPlayer
                 if (!string.IsNullOrEmpty(Title)) return Title;
                 if (titleFallback == null)
                 {
-                    try { titleFallback = System.IO.Path.GetFileNameWithoutExtension(Path); }
+                    try { titleFallback = Library.TitleFromFileName(Path); }
                     catch { titleFallback = Path; }
-                    if (titleFallback == null) titleFallback = "";
+                    if (string.IsNullOrEmpty(titleFallback)) titleFallback = Path;
                 }
                 return titleFallback;
             }
@@ -82,6 +82,50 @@ namespace MusicPlayer
             return kbps > 0 ? (kbps + " kbps") : "";
         }
 
+        // 文本清理：修复编码乱码、合并多余空白
+        public static string CleanText(string s)
+        {
+            return TextDecode.Tidy(TextDecode.Fix(s));
+        }
+
+        // 去掉文件名 / 标签开头的音轨号："01 - 晴天" -> "晴天"，"03.标题" -> "标题"
+        public static string StripLeadingTrackNumber(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            int i = 0;
+            while (i < s.Length && (s[i] == ' ' || s[i] == '\u3000')) i++;
+            int start = i;
+            while (i < s.Length && s[i] >= '0' && s[i] <= '9') i++;
+            if (i == start || i - start > 3) return s.Trim();
+            // 音轨号后面必须有分隔符，避免把 "7 Rings" 这类歌名截断
+            int j = i;
+            while (j < s.Length && (s[j] == ' ' || s[j] == '\u3000')) j++;
+            if (j < s.Length && (s[j] == '-' || s[j] == '.' || s[j] == '_' || s[j] == '、' || s[j] == ')' || s[j] == '）'))
+            {
+                j++;
+                while (j < s.Length && (s[j] == ' ' || s[j] == '\u3000')) j++;
+                string rest = s.Substring(j).Trim();
+                if (rest.Length >= 2) return rest;
+            }
+            // "01 标题" 这种没有分隔符的，只有位数 >= 2 才认为是音轨号
+            if (i - start >= 2 && j > i && j < s.Length)
+            {
+                string rest = s.Substring(j).Trim();
+                if (rest.Length >= 2) return rest;
+            }
+            return s.Trim();
+        }
+
+        // 文件名兜底标题：去掉扩展名、音轨号与常见下载后缀
+        public static string TitleFromFileName(string path)
+        {
+            string name;
+            try { name = System.IO.Path.GetFileNameWithoutExtension(path); }
+            catch { return path; }
+            if (string.IsNullOrEmpty(name)) return "";
+            return StripLeadingTrackNumber(CleanText(name));
+        }
+
         // 只读取文件名/大小等基础信息，不打开文件内容（极快）
         public static Track MakeTrack(string path)
         {
@@ -119,8 +163,19 @@ namespace MusicPlayer
                 {
                     info = TagReader.Read(t.Path);
                 }
-                t.Title = info.Title;
-                t.Artist = info.Artist;
+                // 缓存里可能是旧版本写入的未清理文本，这里再整理一次
+                t.Title = CleanText(info.Title);
+                t.Artist = CleanText(info.Artist);
+                if (t.Title.Length == 0 && t.Artist.Length > 0)
+                {
+                    // 「艺术家 - 标题」写进了艺术家字段的情况
+                    int sep = t.Artist.IndexOf(" - ", StringComparison.Ordinal);
+                    if (sep > 0 && sep < t.Artist.Length - 3)
+                    {
+                        t.Title = t.Artist.Substring(sep + 3).Trim();
+                        t.Artist = t.Artist.Substring(0, sep).Trim();
+                    }
+                }
                 t.Album = info.Album;
                 t.AlbumArtist = info.AlbumArtist;
                 t.Genre = info.Genre;

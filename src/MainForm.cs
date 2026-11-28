@@ -64,6 +64,10 @@ namespace MusicPlayer
         List<FlatButton> playlistButtons = new List<FlatButton>();
         string activePlaylistName = "";        // 空 = 全部歌曲
         HashSet<string> activePaths = null;    // 当前歌单的路径集合（null = 不过滤）
+
+        // ---------- 去重索引（导入 / 扫描时跳过重复歌曲） ----------
+        HashSet<string> knownPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, int> knownKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         TrackListView list;
         CoverView cover;
         Label lblTitle, lblInfo, lblPos, lblDur, lblVolume, lblStatusLeft, lblStatusMid, lblStatusRight;
@@ -111,6 +115,8 @@ namespace MusicPlayer
 
             sortColumn = settings.SortColumn;
             sortAsc = settings.SortAsc;
+            LoadPlaylistsFromStore();
+            ApplyLyricsDirs();
             activePlaylistName = settings.ActivePlaylist ?? "";
             if (settings.FindPlaylist(activePlaylistName) == null) activePlaylistName = "";
             RefreshActivePaths();
@@ -323,8 +329,9 @@ namespace MusicPlayer
 
             lblPlaylistTitle = MakeSidebarCaption("歌 单");
             btnNewPlaylist = new FlatButton(T);
-            btnNewPlaylist.Text = Glyphs.Add;
-            btnNewPlaylist.Font = T.IconFontSized(10f);
+            btnNewPlaylist.Glyph = Glyphs.Add;
+            btnNewPlaylist.Text = "";
+            btnNewPlaylist.ShowText = false;
             btnNewPlaylist.Ghost = true;
             btnNewPlaylist.Radius = 6;
             btnNewPlaylist.Click += delegate(object s, EventArgs e) { NewPlaylist(); };
@@ -670,6 +677,7 @@ namespace MusicPlayer
             ToolStripMenuItem removeLib = new ToolStripMenuItem("从曲库移除", null, delegate(object s, EventArgs e) { RemoveFromLibrary(); });
             listMenu.Items.Add(removeLib);
             listMenu.Items.Add("在资源管理器中显示", null, delegate(object s, EventArgs e) { RevealSelected(); });
+            listMenu.Items.Add("显示歌词文件所在目录", null, delegate(object s, EventArgs e) { RevealLyrics(); });
             listMenu.Items.Add("复制文件路径", null, delegate(object s, EventArgs e) { CopyPaths(); });
             listMenu.Items.Add(new ToolStripSeparator());
             listMenu.Items.Add("歌曲属性", null, delegate(object s, EventArgs e) { ShowProperties(); });
@@ -830,6 +838,7 @@ namespace MusicPlayer
             int availW = right - sx;
             bool showSearch = availW >= S(180);
             if (searchPanel.Visible != showSearch) searchPanel.Visible = showSearch;
+            if (!showSearch && btnSearchClear != null) btnSearchClear.Visible = false;
             if (showSearch)
             {
                 int w = Math.Min(S(380), availW);
@@ -874,11 +883,12 @@ namespace MusicPlayer
             btnNewPlaylist.Visible = !compactSidebar;
             if (!compactSidebar)
             {
+                int plusSize = S(24);
                 lblPlaylistTitle.Location = new Point(pad + S(4), y);
-                lblPlaylistTitle.Size = new Size(contentW - S(26), capH);
-                btnNewPlaylist.Size = new Size(S(22), capH);
-                btnNewPlaylist.Location = new Point(w - pad - S(22), y);
-                y += capH + S(4);
+                lblPlaylistTitle.Size = new Size(Math.Max(S(40), contentW - plusSize - S(6)), capH);
+                btnNewPlaylist.Size = new Size(plusSize, plusSize);
+                btnNewPlaylist.Location = new Point(w - pad - plusSize, y + (capH - plusSize) / 2);
+                y += Math.Max(capH, plusSize) + S(4);
             }
 
             int statsH = capH + S(6) + 3 * S(20);
@@ -914,19 +924,36 @@ namespace MusicPlayer
         void LayoutContent()
         {
             int pad = S(16);
-            FlatButton[] acts = new FlatButton[] { btnAddFolder, btnAddFiles, btnImport, btnExport, btnSortShuffle, btnRemove, btnClear };
             int btnW = S(32), gap = S(4);
-            int actionsW = acts.Length * btnW + (acts.Length - 1) * gap;
+            int minTitle = S(150);
+
+            // 宽度不够时先收起次要按钮，保证标题不被挤压
+            bool showOptional = listHeader.Width - pad * 2 - 7 * btnW - 6 * gap >= minTitle;
+            bool showExtra = listHeader.Width - pad * 2 - 5 * btnW - 4 * gap >= minTitle;
+
+            List<FlatButton> acts = new List<FlatButton>();
+            acts.Add(btnAddFolder);
+            acts.Add(btnAddFiles);
+            if (showOptional) { acts.Add(btnImport); acts.Add(btnExport); acts.Add(btnSortShuffle); }
+            acts.Add(btnRemove);
+            if (showExtra && !showOptional) acts.Add(btnClear);
+            if (showOptional) acts.Add(btnClear);
+
+            btnImport.Visible = showOptional;
+            btnExport.Visible = showOptional;
+            btnSortShuffle.Visible = showOptional;
+
+            int actionsW = acts.Count * btnW + (acts.Count - 1) * gap;
             int actionsH = S(32);
             listActions.Size = new Size(actionsW, actionsH);
             listActions.Location = new Point(Math.Max(pad, listHeader.Width - pad - actionsW), S(12));
-            for (int i = 0; i < acts.Length; i++)
+            for (int i = 0; i < acts.Count; i++)
             {
                 SizeSize(acts[i], 32, 32);
                 acts[i].Location = new Point(i * (btnW + gap), 0);
             }
 
-            int titleW = Math.Max(S(120), listActions.Left - pad - S(12));
+            int titleW = Math.Max(S(80), listActions.Left - pad - S(12));
             lblListTitle.Location = new Point(pad, S(8));
             lblListTitle.Size = new Size(titleW, S(24));
             lblListMeta.Location = new Point(pad, S(32));
@@ -956,7 +983,8 @@ namespace MusicPlayer
             int right = nowBar.Width - pad;
             if (showVol)
             {
-                lblVolume.Size = new Size(S(38), S(20));
+                int volW = Math.Max(S(38), TextRenderer.MeasureText("100%", lblVolume.Font).Width + S(6));
+                lblVolume.Size = new Size(volW, S(20));
                 lblVolume.Location = new Point(right - lblVolume.Width, cy - S(10));
                 right = lblVolume.Left - S(8);
                 volBar.Size = new Size(S(96), S(22));
@@ -968,7 +996,9 @@ namespace MusicPlayer
             btnMode.Location = new Point(right - btnMode.Width, cy - S(16));
             right = btnMode.Left - S(10);
 
-            lblDur.Size = new Size(S(46), S(18));
+            // 时长可能是 "1:23:45"，按实际文字宽度留足空间，避免显示不全
+            int timeW = Math.Max(S(46), TextRenderer.MeasureText("00:00:00", lblDur.Font).Width + S(8));
+            lblDur.Size = new Size(timeW, S(18));
             lblDur.Location = new Point(right - lblDur.Width, cy - S(9));
             int seekRight = lblDur.Left - S(4);
 
@@ -993,13 +1023,16 @@ namespace MusicPlayer
             btnNext.Location = new Point(bx, cy - btnNext.Height / 2); bx += btnNext.Width + S(6);
             btnStop.Location = new Point(bx, cy - btnStop.Height / 2); bx += btnStop.Width + S(12);
 
-            lblPos.Size = new Size(S(46), S(18));
+            lblPos.Size = new Size(timeW, S(18));
             lblPos.Location = new Point(bx, cy - S(9));
             int seekLeft = lblPos.Right + S(6);
             int seekW = seekRight - seekLeft;
 
+            bool showSeek = seekW >= S(60);
             btnStop.Visible = seekW >= S(80);
-            seekBar.Visible = seekW >= S(70);
+            seekBar.Visible = showSeek;
+            lblPos.Visible = showSeek || seekW >= 0;
+            lblDur.Visible = true;
             if (seekBar.Visible)
             {
                 seekBar.Location = new Point(seekLeft, cy - S(11));
@@ -1011,12 +1044,15 @@ namespace MusicPlayer
         {
             int w = statusBar.Width;
             int pad = S(12);
+            // 中段（引擎 / 模式）留得更宽，避免文字被截断
+            int leftW = (int)(w * 0.34);
+            int midW = (int)(w * 0.38);
             lblStatusLeft.Location = new Point(pad, 0);
-            lblStatusLeft.Size = new Size(w / 3 - pad, statusBar.Height);
-            lblStatusMid.Location = new Point(w / 3, 0);
-            lblStatusMid.Size = new Size(w / 3, statusBar.Height);
-            lblStatusRight.Location = new Point(w * 2 / 3, 0);
-            lblStatusRight.Size = new Size(w / 3 - pad, statusBar.Height);
+            lblStatusLeft.Size = new Size(Math.Max(S(80), leftW - pad), statusBar.Height);
+            lblStatusMid.Location = new Point(leftW, 0);
+            lblStatusMid.Size = new Size(Math.Max(S(80), midW), statusBar.Height);
+            lblStatusRight.Location = new Point(leftW + midW, 0);
+            lblStatusRight.Size = new Size(Math.Max(S(60), w - leftW - midW - pad), statusBar.Height);
         }
 
         // 列表列宽按窗口宽度自适应，保证最后一列不会被挤出去
@@ -1026,7 +1062,7 @@ namespace MusicPlayer
             int avail = list.ClientSize.Width;
             if (avail <= 0) return;
             double[] weight = new double[] { 44, 260, 150, 150, 70, 58, 78, 78, 300 };
-            int[] min = new int[] { S(34), S(120), S(72), S(70), S(50), S(42), S(56), S(56), S(90) };
+            int[] min = new int[] { S(34), S(120), S(72), S(70), S(58), S(42), S(58), S(58), S(90) };
             double totalW = 0;
             int sumMin = 0;
             for (int i = 0; i < 9; i++) { totalW += weight[i]; sumMin += min[i]; }
@@ -1233,15 +1269,82 @@ namespace MusicPlayer
             catch { }
         }
 
-        void AddTracks(List<Track> batch)
+        // ================= 去重：同一路径，或「标题+艺术家+大小」相同的都算重复 =================
+        static string DupKey(Track t)
         {
-            if (batch == null || batch.Count == 0) return;
-            allTracks.AddRange(batch);
-            string q = txtSearch.Text.Trim();
-            HashSet<string> set = activePaths;
+            if (t == null) return null;
+            string title = (t.Title ?? "").Trim();
+            if (title.Length == 0) return null;
+            return title.ToLowerInvariant() + "|" + (t.Artist ?? "").Trim().ToLowerInvariant() + "|" + t.Size;
+        }
+
+        void RememberTrack(Track t)
+        {
+            if (t == null) return;
+            if (!string.IsNullOrEmpty(t.Path)) knownPaths.Add(t.Path);
+            string k = DupKey(t);
+            if (k != null)
+            {
+                int c;
+                knownKeys.TryGetValue(k, out c);
+                knownKeys[k] = c + 1;
+            }
+        }
+
+        void ForgetTrack(Track t)
+        {
+            if (t == null) return;
+            if (!string.IsNullOrEmpty(t.Path)) knownPaths.Remove(t.Path);
+            string k = DupKey(t);
+            if (k == null) return;
+            int c;
+            if (knownKeys.TryGetValue(k, out c))
+            {
+                if (c <= 1) knownKeys.Remove(k);
+                else knownKeys[k] = c - 1;
+            }
+        }
+
+        void RebuildKnownIndex()
+        {
+            knownPaths.Clear();
+            knownKeys.Clear();
+            for (int i = 0; i < allTracks.Count; i++) RememberTrack(allTracks[i]);
+        }
+
+        bool IsDuplicate(Track t)
+        {
+            if (t == null) return true;
+            if (!string.IsNullOrEmpty(t.Path) && knownPaths.Contains(t.Path)) return true;
+            string k = DupKey(t);
+            return k != null && knownKeys.ContainsKey(k);
+        }
+
+        // 返回被跳过的重复数量，方便调用方提示
+        int AddTracks(List<Track> batch)
+        {
+            if (batch == null || batch.Count == 0) return 0;
+            List<Track> unique = new List<Track>(batch.Count);
+            int skipped = 0;
             for (int i = 0; i < batch.Count; i++)
             {
                 Track t = batch[i];
+                if (IsDuplicate(t)) { skipped++; continue; }
+                unique.Add(t);
+                RememberTrack(t);
+            }
+            if (unique.Count == 0)
+            {
+                if (skipped > 0) SetStatus(string.Format("已跳过 {0} 首重复歌曲", skipped));
+                return skipped;
+            }
+
+            allTracks.AddRange(unique);
+            string q = txtSearch.Text.Trim();
+            HashSet<string> set = activePaths;
+            for (int i = 0; i < unique.Count; i++)
+            {
+                Track t = unique[i];
                 if (set != null && !set.Contains(t.Path)) continue;
                 if (q.Length == 0 || Matches(t, q)) view.Add(t);
             }
@@ -1251,6 +1354,8 @@ namespace MusicPlayer
             list.Invalidate();
             UpdateStatus();
             UpdateEmptyState();
+            if (skipped > 0) SetStatus(string.Format("已跳过 {0} 首重复歌曲", skipped));
+            return skipped;
         }
 
         static bool ContainsQ(string src, string q)
@@ -1432,9 +1537,11 @@ namespace MusicPlayer
                     Library.FillTags(t, settings.UseCache ? cache : null, settings);
                     batch.Add(t);
                 }
-                AddTracks(batch);
+                int skipped = AddTracks(batch);
                 if (settings.SortColumn > 0) ApplySort();
-                SetStatus(string.Format("已添加 {0} 个文件", batch.Count));
+                SetStatus(skipped > 0
+                    ? string.Format("已添加 {0} 个文件，跳过 {1} 首重复", batch.Count - skipped, skipped)
+                    : string.Format("已添加 {0} 个文件", batch.Count));
             }
         }
 
@@ -1454,6 +1561,7 @@ namespace MusicPlayer
                 if (i >= 0 && i < view.Count) removed.Add(view[i]);
             if (removed.Count == 0) return;
 
+            foreach (Track t in removed) ForgetTrack(t);
             allTracks.RemoveAll(delegate(Track t) { return removed.Contains(t); });
             view.RemoveAll(delegate(Track t) { return removed.Contains(t); });
             if (playingTrack != null && removed.Contains(playingTrack))
@@ -1480,6 +1588,8 @@ namespace MusicPlayer
             allTracks.Clear();
             view.Clear();
             playlist.Clear();
+            knownPaths.Clear();
+            knownKeys.Clear();
             playingTrack = null;
             list.PlayingIndex = -1;
             SetVirtualSize(0);
@@ -1522,8 +1632,10 @@ namespace MusicPlayer
                 Library.FillTags(t, settings.UseCache ? cache : null, settings);
                 batch.Add(t);
             }
-            AddTracks(batch);
-            SetStatus(string.Format("已导入 {0} 首", batch.Count));
+            int skipped = AddTracks(batch);
+            SetStatus(skipped > 0
+                ? string.Format("已导入 {0} 首，跳过 {1} 首重复", batch.Count - skipped, skipped)
+                : string.Format("已导入 {0} 首", batch.Count));
         }
 
         void ExportPlaylist()
@@ -1559,7 +1671,11 @@ namespace MusicPlayer
             UpdateNowPlayingUI(t);
             SaveStateSoon();
             RestartIdleClock();          // 换歌后重新计“无操作”时间
-            if (miniMode) mini.RefreshFromHost();
+            if (miniMode && mini != null && !mini.IsDisposed)
+            {
+                mini.ResetProgress((long)(t.Duration * 1000));   // 小窗换歌：进度先归零
+                mini.RefreshFromHost();
+            }
         }
 
         void TogglePlay()
@@ -1973,8 +2089,10 @@ namespace MusicPlayer
             }
             if (batch.Count > 0)
             {
-                AddTracks(batch);
-                SetStatus(string.Format("已添加 {0} 首", batch.Count));
+                int skipped = AddTracks(batch);
+                SetStatus(skipped > 0
+                    ? string.Format("已添加 {0} 首，跳过 {1} 首重复", batch.Count - skipped, skipped)
+                    : string.Format("已添加 {0} 首", batch.Count));
             }
         }
 
@@ -1984,6 +2102,28 @@ namespace MusicPlayer
             Track t = view[list.SelectedIndices[0]];
             try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + t.Path + "\""); }
             catch { }
+        }
+
+        // 在资源管理器中定位该歌曲的 .lrc（找不到时给出提示）
+        void RevealLyrics()
+        {
+            if (list.SelectedIndices.Count == 0) return;
+            Track t = view[list.SelectedIndices[0]];
+            string lrc = LyricLoader.FindFile(t.Path, t.Title, t.Artist);
+            if (lrc.Length == 0)
+            {
+                SetStatus("没有找到歌词文件（歌曲目录与设置里的歌词目录都查过了）");
+                MessageBox.Show(this,
+                    "没有找到这首歌的 .lrc 文件。\r\n\r\n" +
+                    "已查找：" + Path.GetDirectoryName(t.Path) + "\r\n" +
+                    (settings.LyricsDirs.Count > 0 ? "以及设置的 " + settings.LyricsDirs.Count + " 个歌词目录\r\n" : "") +
+                    "把同名 .lrc 放在歌曲旁边，或在 设置 → 目录 里添加歌词目录。",
+                    "歌词目录", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + lrc + "\""); }
+            catch { }
+            SetStatus("歌词文件：" + lrc);
         }
 
         void CopyPaths()
@@ -2014,6 +2154,8 @@ namespace MusicPlayer
             sb.AppendLine("大小：" + Library.FormatSize(t.Size));
             sb.AppendLine("格式：" + t.Ext);
             sb.AppendLine("路径：" + t.Path);
+            string lrc = LyricLoader.FindFile(t.Path, t.Title, t.Artist);
+            sb.AppendLine("歌词文件：" + (lrc.Length > 0 ? lrc : "（未找到）"));
             MessageBox.Show(this, sb.ToString(), "歌曲属性", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -2034,7 +2176,20 @@ namespace MusicPlayer
                 lblVolume.Text = settings.Volume + "%";
                 btnMode.Text = T.ModeGlyph(settings.PlayMode);
                 btnMode.Font = T.IconFontSized(12f);
+
+                // 歌单文件位置可能变了：重新读取并刷新侧边栏
+                string newPlFile = settings.ResolvePlaylistFile();
+                LoadPlaylistsFromStore();
+                if (settings.FindPlaylist(activePlaylistName) == null) activePlaylistName = "";
+                settings.ActivePlaylist = activePlaylistName;
+                ApplyLyricsDirs();
+                RefreshActivePaths();
+                RebuildPlaylistNav();
+                ApplyFilter();
+
+                SavePlaylists();
                 settings.Save(configPath);
+                SetStatus("歌单文件：" + newPlFile, TimeSpan.FromSeconds(10));
                 if (settings.SleepTimerMinutes > 0)
                 {
                     sleepUntil = DateTime.Now.AddMinutes(settings.SleepTimerMinutes);
@@ -2109,6 +2264,7 @@ namespace MusicPlayer
             public MiniHost(MainForm form) { f = form; }
             public void MiniToggleExpanded() { f.ToggleMiniMode(); }
             public void MiniClose() { f.HideToTrayFromMini(); }
+            public string MiniTrackPath { get { Track t = f.playlist.CurrentTrack; return t == null ? "" : t.Path; } }
             public string MiniTrackTitle { get { Track t = f.playlist.CurrentTrack; return t == null ? "未在播放" : t.DisplayTitle; } }
             public string MiniTrackInfo
             {
@@ -2467,6 +2623,7 @@ namespace MusicPlayer
                 if (batch.Count > 0)
                 {
                     allTracks.AddRange(batch);
+                    RebuildKnownIndex();
                     // 按当前歌单与搜索条件生成视图，避免恢复后与侧边栏状态不一致
                     ApplyFilter();
 

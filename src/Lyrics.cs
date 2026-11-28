@@ -40,6 +40,9 @@ namespace MusicPlayer
     public static class LyricLoader
     {
         static Dictionary<string, Lyrics> cache = new Dictionary<string, Lyrics>(StringComparer.OrdinalIgnoreCase);
+
+        // 额外的歌词目录（设置里可添加），用于 .lrc 与歌曲不在同一文件夹的情况
+        public static List<string> ExtraDirs = new List<string>();
         // 目录歌词索引：同一文件夹只列一次 .lrc，目录内容变化后自动失效
         static Dictionary<string, string[]> dirCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         static Dictionary<string, DateTime> dirCacheTime = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -167,9 +170,47 @@ namespace MusicPlayer
                     string only = NormalizeName(Path.GetFileNameWithoutExtension(files[0]));
                     if (only.Length >= 2 && (only.StartsWith(want) || want.StartsWith(only))) return files[0];
                 }
+
+                // 4) 额外的歌词目录：先按同名，再按「标题 / 艺术家 - 标题」
+                List<string> dirs = ExtraDirs;
+                if (dirs != null)
+                {
+                    List<string> wants = new List<string>();
+                    if (want.Length > 0) wants.Add(want);
+                    if (!string.IsNullOrEmpty(title))
+                    {
+                        string nt = NormalizeName(title);
+                        if (nt.Length > 0 && nt != want) wants.Add(nt);
+                        if (!string.IsNullOrEmpty(artist))
+                        {
+                            string a1 = NormalizeName(artist + " - " + title);
+                            string a2 = NormalizeName(artist + "-" + title);
+                            if (a1.Length > 0) wants.Add(a1);
+                            if (a2.Length > 0) wants.Add(a2);
+                        }
+                    }
+                    for (int d = 0; d < dirs.Count; d++)
+                    {
+                        string extra = dirs[d];
+                        if (string.IsNullOrEmpty(extra) || !Directory.Exists(extra)) continue;
+                        string[] ef = LrcFilesIn(extra);
+                        for (int w = 0; w < wants.Count; w++)
+                        {
+                            for (int f = 0; f < ef.Length; f++)
+                                if (NormalizeName(Path.GetFileNameWithoutExtension(ef[f])) == wants[w]) return ef[f];
+                        }
+                    }
+                }
             }
             catch { }
             return null;
+        }
+
+        /// <summary>供界面显示：这首歌实际使用的 .lrc 路径（没有则返回空串）。</summary>
+        public static string FindFile(string audioPath, string title, string artist)
+        {
+            string p = FindLrcFile(audioPath, title, artist);
+            return p == null ? "" : p;
         }
 
         public static string ReadTextSmart(string path)
