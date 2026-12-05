@@ -376,10 +376,9 @@ namespace MusicPlayer
         public bool ShowKnob = true;
         public bool KnobOnHover = false;    // 仅悬停/拖动时显示圆点，静止时更清爽
         public bool WheelEnabled = false;
-        public bool Dragging = false;
+        bool dragging;
+        public bool Dragging { get { return dragging && Capture; } }
         public event EventHandler UserChanged;
-        public event EventHandler DragStarted;
-        public event EventHandler DragFinished;
         int val = 0;
         bool hover;
 
@@ -433,11 +432,10 @@ namespace MusicPlayer
             if (e.Button == MouseButtons.Left)
             {
                 Focus();
-                Dragging = true;
                 Capture = true;
+                dragging = Capture;
                 Value = ValueFromX(e.X);
                 Invalidate();
-                if (DragStarted != null) DragStarted(this, EventArgs.Empty);
                 if (UserChanged != null) UserChanged(this, EventArgs.Empty);
             }
             base.OnMouseDown(e);
@@ -458,8 +456,8 @@ namespace MusicPlayer
             if (Dragging && e.Button == MouseButtons.Left)
             {
                 Value = ValueFromX(e.X);
+                CancelDrag();
                 if (UserChanged != null) UserChanged(this, EventArgs.Empty);
-                FinishDrag();
             }
             base.OnMouseUp(e);
         }
@@ -467,16 +465,16 @@ namespace MusicPlayer
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (Dragging && !Capture) FinishDrag();
+            if (dragging && !Capture) CancelDrag();
         }
 
-        void FinishDrag()
+        public void CancelDrag()
         {
-            Dragging = false;
+            if (!dragging) return;
+            dragging = false;
             Capture = false;
             hover = ClientRectangle.Contains(PointToClient(Cursor.Position));
             Invalidate();
-            if (DragFinished != null) DragFinished(this, EventArgs.Empty);
         }
 
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }

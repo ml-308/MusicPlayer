@@ -235,7 +235,7 @@ namespace MusicPlayer
             catch { t.TagsFailed = true; t.TagsLoaded = true; }
         }
 
-        public static List<string> CollectFiles(List<string> folders, Settings s, Func<bool> cancelled, Action<string> progress)
+        public static List<string> CollectFiles(List<string> folders, Settings s, Func<bool> cancelled, Action<string> progress, bool? recursive = null)
         {
             List<string> res = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -244,7 +244,7 @@ namespace MusicPlayer
                 if (cancelled != null && cancelled()) break;
                 string f = TrackImport.PathKey(folder);
                 if (f.Length == 0) continue;
-                if (Directory.Exists(f)) Walk(f, s, res, seen, cancelled, progress);
+                if (Directory.Exists(f)) Walk(f, s, res, seen, cancelled, progress, recursive ?? s.IncludeSubfolders(f));
                 else if (File.Exists(f))
                 {
                     if (TagReader.IsAudio(f, s.Extensions) && !seen.Contains(f)) { seen.Add(f); res.Add(f); }
@@ -267,7 +267,7 @@ namespace MusicPlayer
             return false;
         }
 
-        static void Walk(string dir, Settings s, List<string> res, HashSet<string> seen, Func<bool> cancelled, Action<string> progress)
+        static void Walk(string dir, Settings s, List<string> res, HashSet<string> seen, Func<bool> cancelled, Action<string> progress, bool recursive)
         {
             if (cancelled != null && cancelled()) return;
             if (IsExcluded(dir, s.ExcludeDirs)) return;
@@ -283,14 +283,14 @@ namespace MusicPlayer
                 res.Add(f);
                 if (progress != null && (res.Count % 64) == 0) progress(dir);
             }
-            if (!s.Recursive) return;
+            if (!recursive) return;
             string[] dirs = null;
             try { dirs = Directory.GetDirectories(dir); }
             catch { return; }
             foreach (string d in dirs)
             {
                 if (cancelled != null && cancelled()) return;
-                Walk(d, s, res, seen, cancelled, progress);
+                Walk(d, s, res, seen, cancelled, progress, recursive);
             }
         }
 

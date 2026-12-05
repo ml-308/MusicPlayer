@@ -304,9 +304,8 @@ namespace MusicPlayer
             }
             else
             {
-                if (dur > 0) seek.DurationMs = dur;
-                if (pos < 0 || pos > dur + 500) pos = 0;
-                seek.PositionMs = pos;
+                seek.DurationMs = dur;
+                seek.PositionMs = Math.Max(0, dur > 0 ? Math.Min(pos, dur) : pos);
                 lblTime.Text = Library.FormatDuration(pos / 1000.0) + " / " + Library.FormatDuration(dur / 1000.0);
             }
             seek.Invalidate();

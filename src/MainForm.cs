@@ -27,7 +27,6 @@ namespace MusicPlayer
         string coverPathLoaded = "";
         Image coverImage = null;
         DateTime sleepUntil = DateTime.MinValue;
-        bool seeking = false;
         int sortColumn = 0;
         bool sortAsc = true;
 
@@ -503,11 +502,9 @@ namespace MusicPlayer
             seekBar.Max = 1000;
             seekBar.AccessibleName = "播放进度";
             seekBar.KnobOnHover = true;
-            seekBar.DragStarted += delegate(object s, EventArgs e) { seeking = true; };
-            seekBar.DragFinished += delegate(object s, EventArgs e) { seeking = false; SeekTo(seekBar.Value / 1000.0); };
-            seekBar.UserChanged += delegate(object s, EventArgs e)
+            seekBar.UserChanged += delegate
             {
-                if (!seeking) SeekTo(seekBar.Value / 1000.0);
+                if (!seekBar.Dragging) SeekTo(seekBar.Value / 1000.0);
             };
 
             btnPrev = MakeIconButton(Glyphs.Prev, 34, "上一首 (Ctrl+Left)");
@@ -1138,16 +1135,19 @@ namespace MusicPlayer
         void AddFolders()
         {
             if (!CanImport()) return;
-            FolderBrowserDialog d = new FolderBrowserDialog();
-            d.Description = "选择音乐文件夹（会自动扫描其中的音乐文件）";
-            if (d.ShowDialog(this) == DialogResult.OK)
+            using (var picker = new FolderBrowserDialog())
             {
-                if (!settings.Folders.Contains(d.SelectedPath))
-                {
-                    settings.Folders.Add(d.SelectedPath);
-                    settings.Save(configPath);
-                }
-                StartScan();
+                picker.Description = "选择要导入的音乐文件夹";
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                string folder = TrackImport.PathKey(picker.SelectedPath);
+                if (folder.Length == 0) return;
+                bool? include = FolderImportDialog.Choose(this, T, folder, settings.IncludeSubfolders(folder));
+                if (!include.HasValue) return;
+                if (!settings.Folders.Exists(path => string.Equals(TrackImport.PathKey(path), folder, StringComparison.OrdinalIgnoreCase)))
+                    settings.Folders.Add(folder);
+                settings.FolderRecursion[folder] = include.Value;
+                ImportMusic(new List<string> { folder }, "导入文件夹", false, include);
+                if (!settings.Save(configPath)) SetStatus("无法保存文件夹的导入选项");
             }
         }
 
@@ -1296,11 +1296,12 @@ namespace MusicPlayer
             list.PlayingIndex = index;
             engine.Volume = muted ? 0 : settings.Volume;
             resumePosition = 0;
+            seekBar.CancelDrag();
+            UpdateNowPlayingUI(t);
             engine.PlayTrack(t.Path, startPosition);
             UpdatePlayButton();
             list.EnsureVisible(index);
             list.Invalidate();
-            UpdateNowPlayingUI(t);
 
             RestartIdleClock();          // 换歌后重新计“无操作”时间
             if (miniMode && mini != null && !mini.IsDisposed)
@@ -1328,6 +1329,7 @@ namespace MusicPlayer
 
         void StopPlay()
         {
+            seekBar.CancelDrag();
             engine.Stop();
             seekBar.Value = 0;
             UpdatePlayButton();
@@ -1421,22 +1423,12 @@ namespace MusicPlayer
                 return;
             }
 
-            if (engine.HasTrack && !seeking)
+            if (miniMode && mini != null && !mini.IsDisposed) mini.RefreshFromHost();
+
+            if (engine.HasTrack)
             {
                 long dur = engine.DurationMs;
-                long pos = engine.PositionMs;
-                if (dur <= 0 && playingTrack != null)
-                {
-                    long meta = (long)(playingTrack.Duration * 1000);
-                    if (meta > 0) dur = meta;
-                }
-                if (dur > 0)
-                {
-                    int v = (int)Math.Max(0, Math.Min(1000, pos * 1000 / dur));
-                    seekBar.Value = v;
-                }
-                string posText = Library.FormatDuration(pos / 1000.0);
-                if (lblPos.Text != posText) lblPos.Text = posText;
+                UpdateTimeLabels(dur, engine.PositionMs);
 
                 // 时长未知或与引擎报告值差异过大（标签解析偏差）时，以引擎为准修正
                 if (playingTrack != null && dur > 1000)
@@ -1450,12 +1442,7 @@ namespace MusicPlayer
                         playingTrack.Duration = engineSec;
                         statsDirty = true;
                         list.Invalidate();
-                        if (lblDur.Text == "--:--" || wrong) lblDur.Text = Library.FormatDuration(engineSec);
                     }
-                }
-                else if (lblDur.Text == "--:--" && dur > 0)
-                {
-                    lblDur.Text = Library.FormatDuration(dur / 1000.0);
                 }
             }
 
@@ -1464,18 +1451,9 @@ namespace MusicPlayer
 
         void OnTrackOpened(string path)
         {
-            Track t = playingTrack;
-            if (t == null || !string.Equals(t.Path, path, StringComparison.OrdinalIgnoreCase))
-            {
-                t = null;
-                for (int i = 0; i < view.Count; i++)
-                {
-                    if (string.Equals(view[i].Path, path, StringComparison.OrdinalIgnoreCase)) { t = view[i]; break; }
-                }
-            }
-            if (t != null) UpdateNowPlayingUI(t);
+            if (playingTrack == null || !string.Equals(playingTrack.Path, path, StringComparison.OrdinalIgnoreCase)) return;
+            UpdateTimeLabels();
             UpdatePlayButton();
-            UpdateStatus();
         }
 
         void OnTrackEnded()
@@ -1568,13 +1546,18 @@ namespace MusicPlayer
 
         void UpdateTimeLabels()
         {
-            long dur = engine.DurationMs;
-            if (dur > 0)
-            {
-                int v = (int)Math.Max(0, Math.Min(1000, engine.PositionMs * 1000 / dur));
-                seekBar.Value = v;
-            }
-            lblPos.Text = Library.FormatDuration(engine.PositionMs / 1000.0);
+            UpdateTimeLabels(engine.DurationMs, engine.PositionMs);
+        }
+
+        void UpdateTimeLabels(long duration, long position)
+        {
+            if (duration <= 0 && playingTrack != null) duration = (long)(playingTrack.Duration * 1000);
+            if (!seekBar.Dragging)
+                seekBar.Value = duration > 0 ? (int)Math.Max(0, Math.Min(seekBar.Max, position * (double)seekBar.Max / duration)) : 0;
+            string positionText = position <= 0 ? "00:00" : Library.FormatDuration(position / 1000.0);
+            if (lblPos.Text != positionText) lblPos.Text = positionText;
+            string durationText = Library.FormatDuration(duration / 1000.0);
+            if (lblDur.Text != durationText) lblDur.Text = durationText;
         }
 
         // ================= 状态 =================
@@ -1705,7 +1688,17 @@ namespace MusicPlayer
         void OnDragDrop(object s, DragEventArgs e)
         {
             string[] items = (string[])e.Data.GetData(DataFormats.FileDrop);
-            if (items != null && items.Length > 0) ImportMusic(new List<string>(items), "拖放导入", false);
+            if (items == null || items.Length == 0 || !CanImport()) return;
+            var folders = Array.FindAll(items, Directory.Exists);
+            bool? include = null;
+            if (folders.Length > 0)
+            {
+                string selection = folders.Length == 1 ? folders[0] : string.Format("已选择 {0} 个文件夹", folders.Length);
+                bool initial = folders.Length == 1 ? settings.IncludeSubfolders(folders[0]) : settings.Recursive;
+                include = FolderImportDialog.Choose(this, T, selection, initial);
+                if (!include.HasValue) return;
+            }
+            ImportMusic(new List<string>(items), "拖放导入", false, include);
         }
 
         void RevealSelected()
@@ -1985,12 +1978,7 @@ namespace MusicPlayer
         void CheckIdle()
         {
             if (settings == null) return;
-            if (miniMode)
-            {
-                // 迷你态只刷新显示；不再根据鼠标位置反复切换，避免窗口抖动/爆闪
-                if (mini != null && !mini.IsDisposed) mini.RefreshFromHost();
-                return;
-            }
+            if (miniMode) return;
             // 正常态：播放中且长时间无操作 → 自动收起到右上角
             if (!settings.MiniAuto) return;
             // 手动还原后给一段冷静期，避免刚点开又被收走（首次自动收起不受影响）

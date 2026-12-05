@@ -21,7 +21,7 @@ namespace MusicPlayer
             ImportMusic(new List<string>(settings.Folders), "扫描文件夹", true);
         }
 
-        void ImportMusic(List<string> inputs, string action, bool folderScan)
+        void ImportMusic(List<string> inputs, string action, bool folderScan, bool? includeSubfolders = null)
         {
             if (!CanImport()) return;
             if (inputs.Count == 0) { SetStatus("未找到可导入的歌曲。"); return; }
@@ -43,7 +43,7 @@ namespace MusicPlayer
                     {
                         string path = TrackImport.PathKey(input);
                         if (Directory.Exists(path))
-                            files.AddRange(Library.CollectFiles(new List<string> { path }, settings, null, null));
+                            files.AddRange(Library.CollectFiles(new List<string> { path }, settings, null, null, includeSubfolders));
                         else if (File.Exists(path) && TagReader.IsAudio(path, settings.Extensions)) files.Add(path);
                         else unavailable++;
                     }

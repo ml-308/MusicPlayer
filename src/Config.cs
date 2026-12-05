@@ -202,6 +202,7 @@ namespace MusicPlayer
         public string LibraryFile = "";            // 曲库（全部歌曲）保存位置；空 = 默认位置
         public List<string> LyricsDirs = new List<string>();   // 额外的 .lrc 搜索目录
         public List<string> Folders = new List<string>();
+        public Dictionary<string, bool> FolderRecursion = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         public List<string> ExcludeDirs = new List<string>();
         public List<string> Extensions = DefaultExtensions();
         public int Volume = 75;
@@ -268,6 +269,19 @@ namespace MusicPlayer
 
             Settings s = new Settings();
             s.Folders = Json.GetStrList(d, "folders");
+            object folderOptions;
+            if (d.TryGetValue("folderRecursion", out folderOptions))
+            {
+                var options = Json.AsObj(folderOptions);
+                if (options != null)
+                {
+                    foreach (var option in options)
+                    {
+                        string path = TrackImport.PathKey(option.Key);
+                        if (path.Length > 0 && option.Value is bool) s.FolderRecursion[path] = (bool)option.Value;
+                    }
+                }
+            }
             s.ExcludeDirs = Json.GetStrList(d, "exclude");
             List<string> ex = Json.GetStrList(d, "extensions");
             if (ex.Count > 0) s.Extensions = ex;
@@ -345,6 +359,12 @@ namespace MusicPlayer
             return true;
         }
 
+        public bool IncludeSubfolders(string folder)
+        {
+            bool include;
+            return FolderRecursion.TryGetValue(TrackImport.PathKey(folder), out include) ? include : Recursive;
+        }
+
         // The standalone playlist store is authoritative only after it loads or saves successfully.
         public void ClearLegacyPlaylists()
         {
@@ -398,6 +418,7 @@ namespace MusicPlayer
                 Dictionary<string, object> d = new Dictionary<string, object>();
                 d["dataVersion"] = DataVersion;
                 d["folders"] = Folders;
+                d["folderRecursion"] = FolderRecursion;
                 d["exclude"] = ExcludeDirs;
                 d["extensions"] = Extensions;
                 d["volume"] = Volume;
