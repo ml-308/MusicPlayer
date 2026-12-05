@@ -39,9 +39,7 @@ namespace MusicPlayer
         MediaPlayer player;
         MediaNotifications notifications;
         bool loaded, opening, wantsPlayback;
-        long startPosition;
-        long startupPosition;
-        bool checkingStartup, retriedStartup;
+        long startPosition, lastReportedPosition;
         int volume = 100;
         readonly System.Diagnostics.Stopwatch openTimer = new System.Diagnostics.Stopwatch();
 
@@ -51,7 +49,7 @@ namespace MusicPlayer
         public bool HasEnded { get { return !opening && notifications != null && notifications.Ended && !Failed; } }
         public bool Failed { get { return notifications != null && notifications.Failed; } }
         internal long PlaybackPositionForFallback { get { return opening ? startPosition : PositionMs; } }
-        internal bool WantsPlayback { get { return wantsPlayback; } }
+        internal bool IsOpening { get { return opening; } }
 
         public void Load(string path)
         {
@@ -76,6 +74,7 @@ namespace MusicPlayer
             loaded = opening = true;
             wantsPlayback = autoStart;
             startPosition = Math.Max(0, position);
+            lastReportedPosition = 0;
             openTimer.Restart();
             try
             {
@@ -88,29 +87,17 @@ namespace MusicPlayer
             }
         }
 
-        // 由界面定时器启动播放，并检查播放时钟是否开始推进。
-        internal bool TickStartup()
+        // 等当前音频完成打开后，再定位并开始播放。
+        internal bool TickOpening()
         {
-            if (!loaded || Failed) return false;
+            if (!loaded || !opening || Failed) return false;
             try
             {
-                if (!opening)
-                {
-                    CheckPlaybackStartup();
-                    return false;
-                }
                 if (notifications.Opened)
                 {
-                    if (startPosition > 0) PositionMs = DurationMs > 0 && startPosition >= DurationMs ? 0 : startPosition;
                     opening = false;
-                    if (wantsPlayback)
-                    {
-                        startupPosition = PositionMs;
-                        retriedStartup = false;
-                        checkingStartup = true;
-                        openTimer.Restart();
-                        player.Play();
-                    }
+                    if (startPosition > 0) PositionMs = DurationMs > 0 && startPosition >= DurationMs ? 0 : startPosition;
+                    if (wantsPlayback) player.Play();
                     return true;
                 }
                 if (openTimer.ElapsedMilliseconds >= 8000) throw new TimeoutException("打开音频超时");
@@ -123,35 +110,17 @@ namespace MusicPlayer
             return false;
         }
 
-        void CheckPlaybackStartup()
-        {
-            if (!checkingStartup || !wantsPlayback) return;
-            if (notifications.Ended || Math.Abs(PositionMs - startupPosition) > 25)
-            {
-                checkingStartup = false;
-                return;
-            }
-            if (openTimer.ElapsedMilliseconds < 2500) return;
-            if (retriedStartup) throw new TimeoutException("音频已打开，但播放进度没有开始");
-            // Some devices do not start their playback clock on the first request.
-            retriedStartup = true;
-            openTimer.Restart();
-            player.Pause();
-            player.Play();
-        }
-
         public void Play()
         {
             if (!loaded) return;
             wantsPlayback = true;
             notifications.Ended = false;
-            if (!opening) { try { player.Play(); } catch { } }
+            if (!opening) player.Play();
         }
 
         public void Pause()
         {
             wantsPlayback = false;
-            checkingStartup = false;
             if (loaded && !opening) { try { player.Pause(); } catch { } }
         }
 
@@ -166,18 +135,22 @@ namespace MusicPlayer
         {
             MediaPlayer old = player;
             player = null;
-            loaded = opening = checkingStartup = false;
+            loaded = opening = false;
             notifications = null;
             if (old != null) { try { old.Dispose(); } catch { } }
         }
 
         public long PositionMs
         {
-            get { try { return (long)player.PlaybackSession.Position.TotalMilliseconds; } catch { return 0; } }
+            get
+            {
+                if (!loaded) return 0;
+                try { lastReportedPosition = (long)player.PlaybackSession.Position.TotalMilliseconds; } catch { }
+                return lastReportedPosition;
+            }
             set
             {
-                if (opening && !notifications.Opened) { startPosition = Math.Max(0, value); return; }
-                checkingStartup = false;
+                if (opening) { startPosition = Math.Max(0, value); return; }
                 try { player.PlaybackSession.Position = TimeSpan.FromMilliseconds(Math.Max(0, value)); } catch { }
             }
         }
@@ -238,7 +211,7 @@ namespace MusicPlayer
         static int counter = 0;
         string alias;
         bool loaded, volOk = true, ended, userStopped, playedOnce;
-        long durationMs, positionHint;
+        long durationMs, positionHint, lastReportedPosition;
         int volume = 100;
         string err = "";
 
@@ -278,7 +251,7 @@ namespace MusicPlayer
         {
             Unload();
             ended = false; userStopped = false; playedOnce = false; err = "";
-            positionHint = 0;
+            durationMs = positionHint = lastReportedPosition = 0;
             string p = path.Replace('/', '\\');
             string ext = Path.GetExtension(p).ToLowerInvariant();
             string[] types;
@@ -291,12 +264,13 @@ namespace MusicPlayer
                 if (t != null) cmd = "open \"" + p + "\" type " + t + " alias " + alias;
                 if (Cmd(cmd) != null)
                 {
+                    if (Cmd("set " + alias + " time format milliseconds") == null)
+                    {
+                        Cmd("close " + alias);
+                        continue;
+                    }
                     loaded = true;
-                    Cmd("set " + alias + " time format milliseconds");
-                    string len = CmdOut("status " + alias + " length");
-                    long d = 0;
-                    if (len != null) long.TryParse(len.Trim(), out d);
-                    durationMs = d;
+                    RefreshDuration();
                     return;
                 }
                 Cmd("close " + alias);
@@ -307,9 +281,16 @@ namespace MusicPlayer
         public void Play()
         {
             if (!loaded) return;
-            userStopped = false;
-            if (positionHint > 0) { Cmd("seek " + alias + " to " + positionHint); Cmd("play " + alias); }
-            else Cmd("play " + alias);
+            if (State == PlayState.Paused && Cmd("resume " + alias) != null)
+            {
+                ended = userStopped = false;
+                playedOnce = true;
+                return;
+            }
+            if (positionHint > 0 && Cmd("seek " + alias + " to " + positionHint.ToString(CultureInfo.InvariantCulture)) == null)
+                throw new InvalidOperationException("MCI 无法定位到播放位置");
+            if (Cmd("play " + alias) == null) throw new InvalidOperationException("MCI 无法开始播放");
+            ended = userStopped = false;
             playedOnce = true;
         }
 
@@ -325,7 +306,8 @@ namespace MusicPlayer
             if (!loaded) return;
             userStopped = true;
             Cmd("stop " + alias);
-            positionHint = 0;
+            Cmd("seek " + alias + " to start");
+            positionHint = lastReportedPosition = 0;
         }
 
         public void Unload()
@@ -340,18 +322,19 @@ namespace MusicPlayer
             {
                 if (!loaded) return 0;
                 string s = CmdOut("status " + alias + " position");
-                long v = 0;
-                if (s != null) long.TryParse(s.Trim(), out v);
-                if (s == null) v = positionHint;
-                return v;
+                long value;
+                if (s == null || !long.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value) || value < 0)
+                    return lastReportedPosition;
+                lastReportedPosition = value;
+                return value;
             }
             set
             {
                 if (!loaded) return;
                 long v = Math.Max(0, durationMs > 0 ? Math.Min(durationMs, value) : value);
                 bool resume = State == PlayState.Playing;
-                if (Cmd("seek " + alias + " to " + v.ToString()) == null) return;
-                positionHint = v;
+                if (Cmd("seek " + alias + " to " + v.ToString(CultureInfo.InvariantCulture)) == null) return;
+                positionHint = lastReportedPosition = v;
                 // MCI 的 seek 会停止当前播放，拖动进度条后恢复播放。
                 if (resume && (durationMs <= 0 || v < durationMs)) Cmd("play " + alias);
             }
@@ -362,8 +345,17 @@ namespace MusicPlayer
             get
             {
                 if (!loaded) return 0;
+                if (durationMs <= 0) RefreshDuration();
                 return durationMs;
             }
+        }
+
+        void RefreshDuration()
+        {
+            string length = CmdOut("status " + alias + " length");
+            long value;
+            if (length != null && long.TryParse(length, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) && value > 0)
+                durationMs = value;
         }
 
         public int Volume
@@ -397,12 +389,13 @@ namespace MusicPlayer
             get
             {
                 if (!loaded || ended || userStopped || !playedOnce) return false;
-                if (State == PlayState.Stopped)
+                string mode = CmdOut("status " + alias + " mode");
+                if (mode != null && mode.Trim() == "stopped" && durationMs > 0)
                 {
-                    long pos = PositionMs;
-                    if (durationMs <= 0 || pos >= durationMs - 600) { ended = true; return true; }
-                    // 有些设备停止后位置归零，仍视为播放结束
-                    if (pos == 0 && playedOnce) { ended = true; return true; }
+                    long previous = lastReportedPosition;
+                    long position = Math.Max(PositionMs, previous);
+                    long tolerance = Math.Min(400, durationMs / 4);
+                    if (position > 0 && position >= durationMs - tolerance) { ended = true; return true; }
                 }
                 return false;
             }
@@ -417,38 +410,53 @@ namespace MusicPlayer
     // ================= 播放引擎（自动选择后端 + 自动回退）=================
     public class AudioEngine : IDisposable
     {
-        public event Action<string> TrackOpened;     // 参数：文件路径
-        public event Action TrackEnded;              // 自然播放结束
-        public event Action<string> TrackFailed;     // 无法播放
+        public event Action<string> TrackOpened;
+        public event Action TrackEnded;
+        public event Action<string> TrackFailed;
         public event Action StateChanged;
 
-        Settings settings;
-        WinRtBackend winrt;
-        MciBackend mci;
+        const long StallTimeoutMs = 4000;
+        const long RecoveryPauseMs = 250;
+        readonly Settings settings;
+        readonly Func<string, IAudioBackend> createBackend;
+        readonly Func<long> now;
         IAudioBackend active;
         string currentPath = "";
-        string usedBackend = "";
-        bool endRaised;
-        bool fallbackTried;
-        string pendingFailMsg = "";
-        PlayState lastState = PlayState.Stopped;
+        string backendKind = "";
+        string lastError = "";
+        bool wantsPlayback, endRaised, fallbackTried, retried;
+        long lastPosition, lastAdvanceAt, seekSettlesAt, resumeRecoveryAt;
         int volume;
 
-        public AudioEngine(Settings s)
+        public AudioEngine(Settings settings)
+            : this(settings, CreateNativeBackend, () => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * (1000.0 / System.Diagnostics.Stopwatch.Frequency))) { }
+
+        internal AudioEngine(Settings settings, Func<string, IAudioBackend> createBackend, Func<long> clock)
         {
-            settings = s;
-            volume = s.Volume;
+            this.settings = settings;
+            this.createBackend = createBackend;
+            now = clock;
+            volume = settings.Volume;
+        }
+
+        static IAudioBackend CreateNativeBackend(string name)
+        {
+            if (name == "mci") return new MciBackend();
+            return new WinRtBackend();
         }
 
         public string CurrentPath { get { return currentPath; } }
-        public string BackendName { get { return usedBackend; } }
+        public string BackendName { get { return active == null ? "" : active.Name; } }
         public bool HasTrack { get { return active != null && active.Loaded; } }
         public long DurationMs { get { return active == null ? 0 : active.DurationMs; } }
-        public string LastError { get { return active == null ? "" : active.LastError; } }
-
+        public string LastError { get { return lastError; } }
         public PlayState State
         {
-            get { return active == null ? PlayState.Stopped : active.State; }
+            get
+            {
+                if (!HasTrack || endRaised) return PlayState.Stopped;
+                return wantsPlayback ? PlayState.Playing : PlayState.Paused;
+            }
         }
 
         public int Volume
@@ -457,31 +465,23 @@ namespace MusicPlayer
             set
             {
                 volume = Settings.Clamp(value, 0, 100);
-                ApplyVolume();
+                if (active != null) active.Volume = volume;
             }
         }
 
         public long PositionMs
         {
             get { return active == null ? 0 : active.PositionMs; }
-            set { if (active != null) active.PositionMs = value; }
-        }
-
-        void ApplyVolume()
-        {
-            if (active != null) active.Volume = volume;
-        }
-
-        IAudioBackend MakeWinRt()
-        {
-            if (winrt == null) winrt = new WinRtBackend();
-            return winrt;
-        }
-
-        IAudioBackend MakeMci()
-        {
-            if (mci == null) mci = new MciBackend();
-            return mci;
+            set
+            {
+                if (active == null) return;
+                active.PositionMs = value;
+                long retry = resumeRecoveryAt;
+                ResetProgressCheck();
+                resumeRecoveryAt = retry;
+                // WinRT may publish the requested position asynchronously. Ignore the seek jump.
+                if (active is WinRtBackend) seekSettlesAt = lastAdvanceAt + 750;
+            }
         }
 
         public bool PlayTrack(string path, long startMs)
@@ -492,156 +492,210 @@ namespace MusicPlayer
         public bool PlayTrack(string path, long startMs, bool autoStart)
         {
             if (string.IsNullOrEmpty(path)) return false;
+            ReleaseBackend();
             currentPath = path;
-            endRaised = false;
-            fallbackTried = false;
-            pendingFailMsg = "";
-
-            string[] order = Order();
-            for (int i = 0; i < order.Length; i++)
-            {
-                IAudioBackend b;
-                if (order[i] == "winrt") b = MakeWinRt(); else b = MakeMci();
-                if (TryUse(b, path, startMs, autoStart)) return true;
-                if (i == 0) fallbackTried = true;
-            }
-            active = null;
-            usedBackend = "";
-            if (TrackFailed != null) TrackFailed("无法播放：" + Path.GetFileName(path) + " （所有音频引擎均失败）");
-            RaiseState();
+            wantsPlayback = autoStart;
+            endRaised = fallbackTried = false;
+            lastError = "";
+            string preferred = settings.Engine == "mci" ? "mci" : "winrt";
+            if (TryOpen(preferred, startMs)) return true;
+            if (TryFallback(preferred, startMs)) return true;
+            ReportFailure();
             return false;
         }
 
-        string[] Order()
-        {
-            if (settings.Engine == "winrt") return new string[] { "winrt", "mci" };
-            if (settings.Engine == "mci") return new string[] { "mci", "winrt" };
-            return new string[] { "winrt", "mci" };
-        }
-
-        bool TryUse(IAudioBackend b, string path, long startMs, bool autoStart)
+        bool TryOpen(string kind, long position)
         {
             try
             {
-                if (active != null && active != b) active.Unload();
-                WinRtBackend win = b as WinRtBackend;
+                active = createBackend(kind);
+                backendKind = kind;
+                WinRtBackend win = active as WinRtBackend;
                 if (win != null)
                 {
                     win.Volume = volume;
-                    win.Load(path, startMs, autoStart);
-                    active = win;
-                    usedBackend = win.Name;
-                    return true;
+                    win.Load(currentPath, position, wantsPlayback);
                 }
-                b.Load(path);
-                if (!b.Loaded)
+                else
                 {
-                    pendingFailMsg = b.LastError;
-                    return false;
+                    active.Load(currentPath);
+                    if (!active.Loaded) throw new InvalidOperationException(active.LastError);
+                    active.Volume = volume;
+                    if (position > 0) active.PositionMs = position;
+                    if (wantsPlayback) active.Play();
                 }
-                active = b;
-                usedBackend = b.Name;
-                ApplyVolume();
-                if (startMs > 0) b.PositionMs = startMs;
-                if (autoStart) b.Play(); else b.Pause();
-                endRaised = false;
-                TrackOpened(path);
-                RaiseState();
-                return true;
+                ResetProgressCheck();
             }
-            catch (Exception ex)
+            catch (Exception error)
             {
-                pendingFailMsg = ex.Message;
+                lastError = error.Message;
+                ReleaseBackend();
                 return false;
             }
+            if (!(active is WinRtBackend)) RaiseTrackOpened();
+            RaiseState();
+            return true;
+        }
+
+        void ResetProgressCheck()
+        {
+            lastPosition = PositionMs;
+            lastAdvanceAt = now();
+            seekSettlesAt = 0;
+            resumeRecoveryAt = 0;
+            retried = false;
         }
 
         public void Play()
         {
-            if (active == null) return;
-            active.Play();
+            if (!HasTrack || wantsPlayback) return;
+            wantsPlayback = true;
+            endRaised = false;
+            ResetProgressCheck();
+            try { active.Play(); }
+            catch (Exception error) { RecoverOrFail(error.Message, lastPosition); return; }
             RaiseState();
         }
 
         public void Pause()
         {
             if (active == null) return;
+            wantsPlayback = false;
+            resumeRecoveryAt = 0;
             active.Pause();
             RaiseState();
         }
 
         public void Toggle()
         {
-            if (active == null) return;
-            if (active.State == PlayState.Playing) Pause(); else Play();
+            if (wantsPlayback) Pause(); else Play();
         }
 
         public void Stop()
         {
-            if (active == null) return;
-            active.Stop();
+            wantsPlayback = false;
+            resumeRecoveryAt = 0;
             endRaised = true;
+            if (active != null) active.Stop();
             RaiseState();
         }
 
         public void Unload()
         {
-            if (active != null) active.Unload();
+            ReleaseBackend();
+            wantsPlayback = false;
             currentPath = "";
             RaiseState();
         }
 
-        // 由界面定时器调用：处理 WinRT 异步失败、时长探测、播放结束
         public void Tick()
         {
             if (active == null) return;
-
-            if (active is WinRtBackend)
+            WinRtBackend win = active as WinRtBackend;
+            if (win != null)
             {
-                WinRtBackend w = (WinRtBackend)active;
-                bool opened = w.TickStartup();
-                if (w.Failed)
+                bool opened = win.TickOpening();
+                if (win.Failed)
                 {
-                    string message = w.LastError;
-                    long position = w.PlaybackPositionForFallback;
-                    bool autoStart = w.WantsPlayback;
-                    active.Unload();
-                    active = null;
-                    if (!fallbackTried && currentPath.Length > 0)
-                    {
-                        fallbackTried = true;
-                        if (TryUse(MakeMci(), currentPath, position, autoStart)) return;
-                    }
-                    usedBackend = "";
-                    if (TrackFailed != null) TrackFailed("无法播放：" + Path.GetFileName(currentPath) + " - " + message);
-                    RaiseState();
+                    RecoverOrFail(win.LastError, win.IsOpening ? win.PlaybackPositionForFallback : Math.Max(lastPosition, win.PositionMs));
                     return;
                 }
-                if (opened && TrackOpened != null) TrackOpened(currentPath);
+                if (win.IsOpening) return;
+                if (opened)
+                {
+                    ResetProgressCheck();
+                    RaiseTrackOpened();
+                    RaiseState();
+                }
             }
-
-            PlayState st = active.State;
-            if (st != lastState) { lastState = st; RaiseState(); }
-
-            if (!endRaised && active.HasEnded)
+            if (!wantsPlayback || active == null) return;
+            long elapsed = now();
+            if (resumeRecoveryAt != 0)
+            {
+                if (elapsed < resumeRecoveryAt) return;
+                resumeRecoveryAt = 0;
+                lastAdvanceAt = elapsed;
+                try { active.Play(); }
+                catch (Exception error) { RecoverOrFail(error.Message, lastPosition); }
+                return;
+            }
+            if (active.HasEnded && !endRaised)
             {
                 endRaised = true;
-                Action h = TrackEnded;
-                if (h != null) h();
+                wantsPlayback = false;
+                RaiseState();
+                if (TrackEnded != null) TrackEnded();
+                return;
             }
+
+            long position = PositionMs;
+            if (seekSettlesAt != 0)
+            {
+                if (elapsed < seekSettlesAt) return;
+                seekSettlesAt = 0;
+                lastPosition = position;
+                lastAdvanceAt = elapsed;
+                return;
+            }
+            if (position > lastPosition + 25)
+            {
+                lastPosition = position;
+                lastAdvanceAt = elapsed;
+                retried = false;
+                return;
+            }
+            if (elapsed - lastAdvanceAt < StallTimeoutMs) return;
+            if (retried)
+            {
+                RecoverOrFail("播放位置长时间未推进", lastPosition);
+                return;
+            }
+            retried = true;
+            // Give the device time to process Pause before issuing Play on the next tick.
+            resumeRecoveryAt = elapsed + RecoveryPauseMs;
+            try { active.Pause(); }
+            catch (Exception error) { RecoverOrFail(error.Message, lastPosition); }
+        }
+
+        bool TryFallback(string previous, long position)
+        {
+            if (fallbackTried) return false;
+            fallbackTried = true;
+            return TryOpen(previous == "mci" ? "winrt" : "mci", position);
+        }
+
+        void RecoverOrFail(string reason, long position)
+        {
+            string previous = backendKind;
+            ReleaseBackend();
+            lastError = reason;
+            if (!TryFallback(previous, position)) ReportFailure();
+        }
+
+        void ReportFailure()
+        {
+            wantsPlayback = false;
+            RaiseState();
+            if (TrackFailed != null) TrackFailed("无法播放：" + Path.GetFileName(currentPath) + "（" + lastError + "）");
+        }
+
+        void RaiseTrackOpened()
+        {
+            if (TrackOpened != null) TrackOpened(currentPath);
         }
 
         void RaiseState()
         {
-            Action h = StateChanged;
-            if (h != null) h();
+            if (StateChanged != null) StateChanged();
         }
 
-        public void Dispose()
+        void ReleaseBackend()
         {
-            if (winrt != null) winrt.Dispose();
-            if (mci != null) mci.Dispose();
-            winrt = null; mci = null; active = null;
+            if (active == null) return;
+            active.Dispose();
+            active = null;
         }
+
+        public void Dispose() { ReleaseBackend(); }
     }
 }

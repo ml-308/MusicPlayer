@@ -305,7 +305,7 @@ namespace MusicPlayer
             else
             {
                 seek.DurationMs = dur;
-                seek.PositionMs = Math.Max(0, dur > 0 ? Math.Min(pos, dur) : pos);
+                if (!seek.Dragging) seek.PositionMs = Math.Max(0, dur > 0 ? Math.Min(pos, dur) : pos);
                 lblTime.Text = Library.FormatDuration(pos / 1000.0) + " / " + Library.FormatDuration(dur / 1000.0);
             }
             seek.Invalidate();
@@ -315,6 +315,7 @@ namespace MusicPlayer
         // 换歌调用：进度、时长、时间文字一起归零
         public void ResetProgress(long durationMs)
         {
+            seek.CancelDrag();
             seek.DurationMs = durationMs;
             seek.PositionMs = 0;
             seek.Invalidate();
@@ -404,6 +405,7 @@ namespace MusicPlayer
         public long DurationMs, PositionMs;
         public event Action<double> Seek;
         bool drag;
+        public bool Dragging { get { return drag && Capture; } }
         int Sf = 96;
         int S(int v) { return (int)Math.Round(v * (Sf / 96.0)); }
 
@@ -422,30 +424,45 @@ namespace MusicPlayer
         {
             if (e.Button == MouseButtons.Left)
             {
-                drag = true;
-                Apply(e.X);
                 Capture = true;
+                drag = Capture;
+                if (drag) Preview(e.X);
             }
             base.OnMouseDown(e);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            if (drag) Apply(e.X);
+            if (drag && Capture) Preview(e.X);
             base.OnMouseMove(e);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
-            if (drag)
+            if (drag && Capture && e.Button == MouseButtons.Left)
             {
+                Preview(e.X);
                 drag = false;
                 Capture = false;
+                if (DurationMs > 0 && Seek != null) Seek(Ratio);
             }
             base.OnMouseUp(e);
         }
 
-        void Apply(int x)
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (!Capture) drag = false;
+            base.OnMouseCaptureChanged(e);
+        }
+
+        public void CancelDrag()
+        {
+            if (!drag) return;
+            drag = false;
+            Capture = false;
+        }
+
+        void Preview(int x)
         {
             if (DurationMs <= 0) return;
             int left = S(2), right = Width - S(2);
@@ -453,7 +470,6 @@ namespace MusicPlayer
             r = Math.Max(0, Math.Min(1, r));
             PositionMs = (long)(DurationMs * r);
             Invalidate();
-            if (Seek != null) Seek(r);
         }
 
         protected override void OnPaint(PaintEventArgs e)

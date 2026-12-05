@@ -30,7 +30,7 @@ namespace MusicPlayer
                 {
                     Application.DoEvents();
                     Thread.Sleep(60);
-                    b.TickStartup();
+                    b.TickOpening();
                     if (b.DurationMs > 0) { ok = true; break; }
                     if (b.Failed) { fail = true; err = b.LastError; break; }
                 }
