@@ -65,9 +65,10 @@ namespace MusicPlayer
             activePlaylistName = name ?? "";
             settings.ActivePlaylist = activePlaylistName;
             RefreshActivePaths();
+            if (txtSearch.Text.Length > 0) txtSearch.Clear();
+            if (searchTimer != null) searchTimer.Stop();
             ApplyFilter();
             MarkPlaylistNav();
-            SavePlaylists();
             settings.Save(configPath);
             SetStatus(activePlaylistName.Length == 0 ? "正在显示全部歌曲" : "歌单：" + activePlaylistName);
         }
@@ -125,11 +126,12 @@ namespace MusicPlayer
         void LayoutPlaylistNav()
         {
             if (playlistPanel == null || sidebar == null) return;
-            int pad = S(12);
-            int rowH = S(32);
+            int rowH = S(36);
             int gap = S(2);
-            int w = compactSidebar ? S(40) : Math.Max(S(60), sidebar.Width - pad * 2);
-            int x = compactSidebar ? Math.Max(0, (sidebar.Width - w) / 2) : pad;
+            int desiredHeight = playlistButtons.Count * (rowH + gap);
+            int viewportWidth = playlistPanel.Width - (desiredHeight > playlistPanel.Height ? SystemInformation.VerticalScrollBarWidth : 0);
+            int w = compactSidebar ? Math.Min(S(40), viewportWidth) : Math.Max(0, viewportWidth - S(4));
+            int x = Math.Max(0, (viewportWidth - w) / 2);
             int y = 0;
             int scroll = playlistPanel.AutoScrollPosition.Y;
             for (int i = 0; i < playlistButtons.Count; i++)

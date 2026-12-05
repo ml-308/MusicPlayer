@@ -178,7 +178,9 @@ namespace MusicPlayer
 
         public void Load(string path)
         {
-            loaded = false; ended = false; userStopped = false; playedOnce = false; err = "";
+            Unload();
+            ended = false; userStopped = false; playedOnce = false; err = "";
+            positionHint = 0;
             string p = path.Replace('/', '\\');
             string ext = Path.GetExtension(p).ToLowerInvariant();
             string[] types;
@@ -248,9 +250,12 @@ namespace MusicPlayer
             set
             {
                 if (!loaded) return;
-                long v = value < 0 ? 0 : value;
+                long v = Math.Max(0, durationMs > 0 ? Math.Min(durationMs, value) : value);
+                bool resume = State == PlayState.Playing;
+                if (Cmd("seek " + alias + " to " + v.ToString()) == null) return;
                 positionHint = v;
-                Cmd("seek " + alias + " to " + v.ToString());
+                // MCI 的 seek 会停止当前播放，拖动进度条后恢复播放。
+                if (resume && (durationMs <= 0 || v < durationMs)) Cmd("play " + alias);
             }
         }
 
@@ -329,10 +334,12 @@ namespace MusicPlayer
         bool fallbackTried;
         string pendingFailMsg = "";
         PlayState lastState = PlayState.Stopped;
+        int volume;
 
         public AudioEngine(Settings s)
         {
             settings = s;
+            volume = s.Volume;
         }
 
         public string CurrentPath { get { return currentPath; } }
@@ -348,11 +355,11 @@ namespace MusicPlayer
 
         public int Volume
         {
-            get { return settings.Volume; }
+            get { return volume; }
             set
             {
-                settings.Volume = Settings.Clamp(value, 0, 100);
-                if (active != null) active.Volume = settings.Volume;
+                volume = Settings.Clamp(value, 0, 100);
+                ApplyVolume();
             }
         }
 
@@ -364,7 +371,7 @@ namespace MusicPlayer
 
         void ApplyVolume()
         {
-            if (active != null) active.Volume = settings.Volume;
+            if (active != null) active.Volume = volume;
         }
 
         IAudioBackend MakeWinRt()

@@ -25,6 +25,7 @@ namespace MusicPlayer
         public const string Add = "\uE710";
         public const string Delete = "\uE74D";
         public const string Settings = "\uE713";
+        public const string More = "\uE712";
         public const string Search = "\uE721";
         public const string Save = "\uE74E";
         public const string Open = "\uE8E5";
@@ -93,7 +94,7 @@ namespace MusicPlayer
                      ListBack, ListAlt, SelectionBack, SelectionText, HeaderBack, HeaderText,
                      Groove, ButtonBack, ButtonHover, ButtonDown, TrackPlaying, ScrollBar,
                      Sidebar, SidebarHover, SidebarActive, RowHover, InputBack, InputBackActive;
-        public Font BaseFont, BoldFont, SmallFont, BigFont, IconFont;
+        public Font BaseFont, BoldFont, SmallFont, BigFont, HeadingFont, IconFont;
         public bool IsDark = true;
 
         public static Theme Create(string name)
@@ -103,66 +104,67 @@ namespace MusicPlayer
             t.IsDark = !(name == "light");
             if (t.IsDark)
             {
-                t.Window = Color.FromArgb(24, 25, 29);
-                t.Panel = Color.FromArgb(32, 34, 38);
-                t.PanelAlt = Color.FromArgb(43, 45, 50);
-                t.Text = Color.FromArgb(233, 235, 239);
-                t.SubText = Color.FromArgb(152, 158, 168);
-                t.Accent = Color.FromArgb(79, 140, 255);
-                t.AccentText = Color.FromArgb(255, 255, 255);
-                t.Border = Color.FromArgb(54, 57, 63);
-                t.ListBack = Color.FromArgb(28, 29, 34);
-                t.ListAlt = Color.FromArgb(31, 33, 38);
-                t.SelectionBack = Color.FromArgb(44, 72, 118);
-                t.SelectionText = Color.FromArgb(255, 255, 255);
-                t.HeaderBack = Color.FromArgb(32, 34, 38);
-                t.HeaderText = Color.FromArgb(176, 181, 190);
-                t.Groove = Color.FromArgb(62, 65, 72);
-                t.ButtonBack = Color.FromArgb(55, 58, 64);
-                t.ButtonHover = Color.FromArgb(70, 74, 82);
-                t.ButtonDown = Color.FromArgb(46, 48, 54);
-                t.TrackPlaying = Color.FromArgb(87, 214, 140);
-                t.ScrollBar = Color.FromArgb(70, 73, 80);
-                t.Sidebar = Color.FromArgb(26, 27, 31);
-                t.SidebarHover = Color.FromArgb(41, 43, 49);
-                t.SidebarActive = Color.FromArgb(45, 62, 92);
-                t.RowHover = Color.FromArgb(37, 39, 45);
-                t.InputBack = Color.FromArgb(21, 22, 26);
-                t.InputBackActive = Color.FromArgb(43, 45, 50);
+                t.Window = Color.FromArgb(16, 25, 23);
+                t.Panel = Color.FromArgb(23, 35, 32);
+                t.PanelAlt = Color.FromArgb(33, 51, 46);
+                t.Text = Color.FromArgb(238, 247, 244);
+                t.SubText = Color.FromArgb(168, 193, 185);
+                t.Accent = Color.FromArgb(114, 225, 193);
+                t.AccentText = Color.FromArgb(16, 40, 33);
+                t.Border = Color.FromArgb(48, 70, 62);
+                t.ListBack = Color.FromArgb(19, 30, 27);
+                t.ListAlt = Color.FromArgb(21, 33, 30);
+                t.SelectionBack = Color.FromArgb(40, 72, 62);
+                t.SelectionText = Color.FromArgb(237, 253, 247);
+                t.HeaderBack = Color.FromArgb(27, 43, 37);
+                t.HeaderText = Color.FromArgb(165, 191, 182);
+                t.Groove = Color.FromArgb(82, 108, 98);
+                t.ButtonBack = Color.FromArgb(38, 58, 51);
+                t.ButtonHover = Color.FromArgb(48, 74, 63);
+                t.ButtonDown = Color.FromArgb(34, 54, 47);
+                t.TrackPlaying = Color.FromArgb(136, 227, 201);
+                t.ScrollBar = Color.FromArgb(72, 98, 89);
+                t.Sidebar = Color.FromArgb(18, 28, 25);
+                t.SidebarHover = Color.FromArgb(33, 53, 46);
+                t.SidebarActive = Color.FromArgb(37, 65, 56);
+                t.RowHover = Color.FromArgb(32, 52, 45);
+                t.InputBack = Color.FromArgb(27, 41, 36);
+                t.InputBackActive = Color.FromArgb(32, 55, 46);
             }
             else
             {
-                t.Window = Color.FromArgb(245, 246, 248);
+                t.Window = Color.FromArgb(240, 246, 243);
                 t.Panel = Color.FromArgb(255, 255, 255);
-                t.PanelAlt = Color.FromArgb(239, 241, 244);
-                t.Text = Color.FromArgb(31, 35, 40);
-                t.SubText = Color.FromArgb(107, 114, 128);
-                t.Accent = Color.FromArgb(47, 111, 237);
+                t.PanelAlt = Color.FromArgb(231, 240, 235);
+                t.Text = Color.FromArgb(23, 44, 36);
+                t.SubText = Color.FromArgb(69, 98, 89);
+                t.Accent = Color.FromArgb(20, 108, 85);
                 t.AccentText = Color.FromArgb(255, 255, 255);
-                t.Border = Color.FromArgb(215, 219, 225);
+                t.Border = Color.FromArgb(198, 216, 208);
                 t.ListBack = Color.FromArgb(255, 255, 255);
-                t.ListAlt = Color.FromArgb(248, 249, 251);
-                t.SelectionBack = Color.FromArgb(214, 228, 255);
-                t.SelectionText = Color.FromArgb(20, 33, 61);
-                t.HeaderBack = Color.FromArgb(243, 245, 248);
-                t.HeaderText = Color.FromArgb(92, 100, 112);
-                t.Groove = Color.FromArgb(214, 218, 224);
-                t.ButtonBack = Color.FromArgb(232, 235, 240);
-                t.ButtonHover = Color.FromArgb(220, 224, 230);
-                t.ButtonDown = Color.FromArgb(205, 210, 217);
-                t.TrackPlaying = Color.FromArgb(21, 128, 61);
-                t.ScrollBar = Color.FromArgb(190, 195, 202);
-                t.Sidebar = Color.FromArgb(237, 240, 244);
-                t.SidebarHover = Color.FromArgb(228, 232, 238);
-                t.SidebarActive = Color.FromArgb(214, 228, 255);
-                t.RowHover = Color.FromArgb(242, 245, 250);
-                t.InputBack = Color.FromArgb(255, 255, 255);
-                t.InputBackActive = Color.FromArgb(247, 248, 250);
+                t.ListAlt = Color.FromArgb(247, 250, 248);
+                t.SelectionBack = Color.FromArgb(220, 238, 230);
+                t.SelectionText = Color.FromArgb(20, 62, 50);
+                t.HeaderBack = Color.FromArgb(237, 245, 240);
+                t.HeaderText = Color.FromArgb(60, 91, 80);
+                t.Groove = Color.FromArgb(139, 169, 156);
+                t.ButtonBack = Color.FromArgb(230, 240, 235);
+                t.ButtonHover = Color.FromArgb(216, 234, 225);
+                t.ButtonDown = Color.FromArgb(200, 223, 212);
+                t.TrackPlaying = Color.FromArgb(21, 94, 75);
+                t.ScrollBar = Color.FromArgb(137, 163, 152);
+                t.Sidebar = Color.FromArgb(232, 241, 236);
+                t.SidebarHover = Color.FromArgb(217, 233, 225);
+                t.SidebarActive = Color.FromArgb(211, 233, 223);
+                t.RowHover = Color.FromArgb(233, 244, 237);
+                t.InputBack = Color.FromArgb(243, 248, 245);
+                t.InputBackActive = Color.FromArgb(255, 255, 255);
             }
             t.BaseFont = MakeFont("Microsoft YaHei UI", 9.75f, FontStyle.Regular);
             t.BoldFont = MakeFont("Microsoft YaHei UI", 9.75f, FontStyle.Bold);
             t.SmallFont = MakeFont("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
             t.BigFont = MakeFont("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            t.HeadingFont = MakeFont("Microsoft YaHei UI", 20f, FontStyle.Bold);
             t.IconFont = MakeFont("Segoe MDL2 Assets", 11f, FontStyle.Regular);
             return t;
         }
@@ -212,7 +214,7 @@ namespace MusicPlayer
         public string Glyph = "";
         public bool LeftAlign = false;
         public bool ShowText = true;
-        public int Radius = 7;
+        public int Radius = 10;
         Font glyphFont;
         bool hover, down;
 
@@ -227,7 +229,7 @@ namespace MusicPlayer
             ForeColor = t.Text;
             BackColor = t.Panel;
             Cursor = Cursors.Hand;
-            TabStop = false;
+            TabStop = true;
         }
 
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -236,9 +238,19 @@ namespace MusicPlayer
         protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
         protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
 
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && glyphFont != null) glyphFont.Dispose();
+            base.Dispose(disposing);
+        }
+
         void EnsureGlyphFont()
         {
-            float want = Math.Max(9f, Math.Min(20f, Height * 0.36f));
+            float logicalHeight = Height * 96f / Math.Max(96, DeviceDpi);
+            float want = Math.Max(9f, Math.Min(20f, logicalHeight * 0.36f));
             if (glyphFont == null || Math.Abs(glyphFont.Size - want) > 0.4f)
             {
                 if (glyphFont != null) glyphFont.Dispose();
@@ -264,7 +276,8 @@ namespace MusicPlayer
             }
             else if (IsAccent)
             {
-                back = down ? Draw.Darken(T.Accent) : (hover ? Draw.Lighten(T.Accent) : T.Accent);
+                double delta = T.IsDark ? 0.14 : 0.08;
+                back = down ? Draw.Blend(T.Accent, Color.Black, delta) : (hover ? Draw.Blend(T.Accent, Color.White, delta) : T.Accent);
                 filled = true;
             }
             else if (Selected)
@@ -297,6 +310,13 @@ namespace MusicPlayer
                 using (Pen pen = new Pen(T.Border))
                 using (GraphicsPath p = Draw.RoundedPath(r, radius))
                     g.DrawPath(pen, p);
+            }
+            if (Focused && ShowFocusCues && r.Width > 6 && r.Height > 6)
+            {
+                Rectangle focus = Rectangle.Inflate(r, -2, -2);
+                using (Pen pen = new Pen(IsAccent && Enabled ? T.AccentText : T.Accent, 2))
+                using (GraphicsPath path = Draw.RoundedPath(focus, Math.Max(0, radius - 2)))
+                    g.DrawPath(pen, path);
             }
             if (Selected && radius > 0)
             {
@@ -367,6 +387,9 @@ namespace MusicPlayer
         {
             T = t;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, true);
+            TabStop = true;
+            AccessibleRole = AccessibleRole.Slider;
             Height = 22;
             Cursor = Cursors.Hand;
             BackColor = t.Panel;
@@ -409,6 +432,7 @@ namespace MusicPlayer
         {
             if (e.Button == MouseButtons.Left)
             {
+                Focus();
                 Dragging = true;
                 Capture = true;
                 Value = ValueFromX(e.X);
@@ -431,15 +455,52 @@ namespace MusicPlayer
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
-            if (Dragging)
+            if (Dragging && e.Button == MouseButtons.Left)
             {
-                Dragging = false;
-                Capture = false;
-                hover = ClientRectangle.Contains(e.Location);
-                Invalidate();
-                if (DragFinished != null) DragFinished(this, EventArgs.Empty);
+                Value = ValueFromX(e.X);
+                if (UserChanged != null) UserChanged(this, EventArgs.Empty);
+                FinishDrag();
             }
             base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (Dragging && !Capture) FinishDrag();
+        }
+
+        void FinishDrag()
+        {
+            Dragging = false;
+            Capture = false;
+            hover = ClientRectangle.Contains(PointToClient(Cursor.Position));
+            Invalidate();
+            if (DragFinished != null) DragFinished(this, EventArgs.Empty);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            return keyData == Keys.Left || keyData == Keys.Right || keyData == Keys.Home || keyData == Keys.End || base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            int step = Math.Max(1, (Max - Min) / 20);
+            switch (e.KeyData)
+            {
+                case Keys.Left: Value -= step; break;
+                case Keys.Right: Value += step; break;
+                case Keys.Home: Value = Min; break;
+                case Keys.End: Value = Max; break;
+                default: base.OnKeyDown(e); return;
+            }
+            e.Handled = true;
+            if (UserChanged != null) UserChanged(this, EventArgs.Empty);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -463,7 +524,13 @@ namespace MusicPlayer
             int cy = Height / 2;
             int left = 6, right = Width - 6;
             if (right <= left) return;
-            bool active = Enabled && (hover || Dragging);
+            bool active = Enabled && (hover || Dragging || Focused);
+            if (Enabled && Focused && ShowFocusCues && Width > 3 && Height > 3)
+            {
+                using (Pen pen = new Pen(T.Accent))
+                using (GraphicsPath path = Draw.RoundedPath(Rectangle.Inflate(ClientRectangle, -1, -1), 4))
+                    g.DrawPath(pen, path);
+            }
             int grooveH = active ? 6 : 4;
             double ratio = (Max > Min) ? (double)(val - Min) / (Max - Min) : 0;
             if (ratio < 0) ratio = 0;
@@ -481,7 +548,7 @@ namespace MusicPlayer
                     Draw.FillRounded(g, b, new Rectangle(left, cy - grooveH / 2, fx - left, grooveH), grooveH / 2);
             }
 
-            bool showKnob = ShowKnob && Enabled && (!KnobOnHover || hover || Dragging);
+            bool showKnob = ShowKnob && Enabled && (!KnobOnHover || active);
             if (showKnob)
             {
                 int r = active ? 6 : 5;
@@ -538,7 +605,10 @@ namespace MusicPlayer
                     using (Region old = g.Clip)
                     {
                         g.SetClip(path, CombineMode.Intersect);
-                        g.DrawImage(img, r);
+                        double scale = Math.Max((double)r.Width / img.Width, (double)r.Height / img.Height);
+                        float width = (float)(img.Width * scale), height = (float)(img.Height * scale);
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(img, new RectangleF((Width - width) / 2, (Height - height) / 2, width, height));
                         g.Clip = old;
                     }
                     using (Pen pen = new Pen(Color.FromArgb(70, 0, 0, 0)))
@@ -546,14 +616,15 @@ namespace MusicPlayer
                 }
                 else
                 {
-                    using (SolidBrush b = new SolidBrush(T.PanelAlt)) g.FillPath(b, path);
+                    using (LinearGradientBrush b = new LinearGradientBrush(r,
+                        Draw.Blend(T.PanelAlt, T.Accent, 0.22), T.PanelAlt, 55f)) g.FillPath(b, path);
                     float want = Math.Max(10f, Height * 0.36f);
                     if (glyphFont == null || Math.Abs(glyphFont.Size - want) > 0.5f)
                     {
                         if (glyphFont != null) glyphFont.Dispose();
                         glyphFont = T.IconFontSized(want);
                     }
-                    using (SolidBrush b = new SolidBrush(T.SubText))
+                    using (SolidBrush b = new SolidBrush(T.Accent))
                     using (StringFormat sf = new StringFormat())
                     {
                         sf.Alignment = StringAlignment.Center;
@@ -694,6 +765,7 @@ namespace MusicPlayer
 
         protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
         {
+            if (e.Bounds.Width < 24) return;
             bool sorted = (e.ColumnIndex == SortColumnIndex);
             using (SolidBrush b = new SolidBrush(sorted ? T.PanelAlt : T.HeaderBack))
                 e.Graphics.FillRectangle(b, e.Bounds);
@@ -706,6 +778,7 @@ namespace MusicPlayer
                 Rectangle r = e.Bounds;
                 r.X += 8;
                 r.Width -= sorted ? 24 : 16;
+                if (r.Width <= 0) return;
                 e.Graphics.DrawString(ColumnsSafe(e.ColumnIndex), T.BoldFont, b, r, sf);
             }
             if (sorted)
@@ -764,19 +837,20 @@ namespace MusicPlayer
             if (t == null) return;
             bool sel = e.Item.Selected;
             Color fore = sel ? T.SelectionText : T.Text;
-            if (e.ColumnIndex == 1 && t.Artist.Length == 0) fore = T.SubText;
-            if (e.ColumnIndex == 2 || e.ColumnIndex == 3) fore = sel ? T.SelectionText : T.SubText;
-            if (e.ItemIndex == PlayingIndex && !sel) fore = T.TrackPlaying;
+            if (e.ColumnIndex > 1 && !sel) fore = T.SubText;
+            bool playing = e.ItemIndex == PlayingIndex;
+            if (playing && !sel && e.ColumnIndex <= 1) fore = T.TrackPlaying;
             string text = CellText(t, e.ColumnIndex, e.ItemIndex);
             if (text == null) return;
             Rectangle r = e.Bounds;
             bool numeric = (e.ColumnIndex == 4 || e.ColumnIndex == 6 || e.ColumnIndex == 7);
             TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
             flags |= numeric ? TextFormatFlags.Right : TextFormatFlags.Left;
-            if (e.ColumnIndex == 0) { r.X += 18; }
-            else r.X += 6;
-            r.Width -= 10;
-            TextRenderer.DrawText(e.Graphics, text, T.BaseFont, r, fore, flags);
+            int inset = e.ColumnIndex == 0 ? 24 : 8;
+            r.X += inset;
+            r.Width -= inset + 8;
+            if (r.Width <= 0) return;
+            TextRenderer.DrawText(e.Graphics, text, e.ColumnIndex == 1 && playing ? T.BoldFont : T.BaseFont, r, fore, flags);
         }
 
         string CellText(Track t, int col, int viewIndex)

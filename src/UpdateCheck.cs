@@ -54,7 +54,7 @@ namespace UpdateKit
         public const string AppName = "轻音播放器";
         public const string Owner = "ml-308";
         public const string RepoSlug = "MusicPlayer";
-        public const string CurrentVersion = "1.7.0";
+        public const string CurrentVersion = "1.8.0";
 
         public const string AppUrl = "https://github.com/" + Owner + "/" + RepoSlug;
         public const string ReleasesUrl = AppUrl + "/releases";

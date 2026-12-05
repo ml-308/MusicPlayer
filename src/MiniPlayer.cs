@@ -58,7 +58,7 @@ namespace MusicPlayer
             T = theme;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                    | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.FromArgb(24, 25, 29);   // 深色半透明底，直接绘制
+            BackColor = T.Panel;
             BuildChildren();
         }
 
@@ -66,30 +66,30 @@ namespace MusicPlayer
         {
             cover = new PictureBox();
             cover.SizeMode = PictureBoxSizeMode.Zoom;
-            cover.BackColor = Color.FromArgb(44, 46, 52);
+            cover.BackColor = T.PanelAlt;
             cover.Cursor = Cursors.Hand;
             cover.Click += delegate(object s, EventArgs e) { host.MiniToggleExpanded(); };
 
             lblTitle = MakeLabel();
             lblTitle.Font = Theme.MakeFont("Microsoft YaHei UI", 10f, FontStyle.Bold);
-            lblTitle.ForeColor = Color.FromArgb(238, 240, 244);
+            lblTitle.ForeColor = T.Text;
 
             lblInfo = MakeLabel();
             lblInfo.Font = Theme.MakeFont("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
-            lblInfo.ForeColor = Color.FromArgb(148, 154, 166);
+            lblInfo.ForeColor = T.SubText;
 
             lblTime = MakeLabel();
             lblTime.Font = Theme.MakeFont("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
-            lblTime.ForeColor = Color.FromArgb(148, 154, 166);
+            lblTime.ForeColor = T.SubText;
 
             lblDragHint = MakeLabel();
             lblDragHint.Font = Theme.MakeFont("Microsoft YaHei UI", 8f, FontStyle.Regular);
-            lblDragHint.ForeColor = Color.FromArgb(120, 126, 138);
+            lblDragHint.ForeColor = T.SubText;
             lblDragHint.Text = "拖动移动 · 双击展开";
             lblDragHint.TextAlign = ContentAlignment.MiddleLeft;
             lblDragHint.Cursor = Cursors.SizeAll;
 
-            seek = new MiniSeekBar();
+            seek = new MiniSeekBar(T);
             seek.Height = S(20);
             seek.Cursor = Cursors.Hand;
             seek.Seek += delegate(double r) { host.MiniSeekTo(r); };
@@ -249,7 +249,7 @@ namespace MusicPlayer
             btnTop.Location = new Point(bx, S(6));
 
             int cx = pad + cs + S(10);
-            int rightLimit = btnClose.Left - S(6);
+            int rightLimit = btnTop.Left - S(6);
             lblTitle.Location = new Point(cx, S(8));
             lblTitle.Size = new Size(Math.Max(S(60), rightLimit - cx), S(24));
             lblInfo.Location = new Point(cx, S(32));
@@ -265,7 +265,7 @@ namespace MusicPlayer
 
             // 底部按钮行：居中
             int bs = S(28);
-            int total = bs * 6 + S(6) * 5;
+            int total = bs * 4 + S(36) + S(6) * 4;
             int startX = Math.Max(pad, (w - total) / 2);
             int by = S(98);
             btnPrev.Size = new Size(bs, bs);
@@ -288,8 +288,7 @@ namespace MusicPlayer
         {
             lblTitle.Text = host.MiniTrackTitle;
             lblInfo.Text = host.MiniTrackInfo;
-            btnPlay.Text = host.MiniIsPlaying ? Glyphs.Pause : Glyphs.Play;
-            btnPlay.IsAccent = host.MiniIsPlaying;
+            btnPlay.SetGlyph(host.MiniIsPlaying ? Glyphs.Pause : Glyphs.Play);
             btnTop.IsAccent = host.MiniAlwaysOnTop;
 
             string path = host.MiniTrackPath ?? "";
@@ -310,7 +309,8 @@ namespace MusicPlayer
                 seek.PositionMs = pos;
                 lblTime.Text = Library.FormatDuration(pos / 1000.0) + " / " + Library.FormatDuration(dur / 1000.0);
             }
-            Invalidate();
+            seek.Invalidate();
+            btnTop.Invalidate();
         }
 
         // 换歌调用：进度、时长、时间文字一起归零
@@ -341,11 +341,11 @@ namespace MusicPlayer
             {
                 using (LinearGradientBrush b = new LinearGradientBrush(
                     new Rectangle(0, 0, Width, Height),
-                    Color.FromArgb(255, 33, 35, 41), Color.FromArgb(255, 21, 22, 26), 90f))
+                    T.Panel, T.Window, 90f))
                 {
                     g.FillPath(b, p);
                 }
-                using (Pen pen = new Pen(Color.FromArgb(60, 255, 255, 255), 1))
+                using (Pen pen = new Pen(T.Border, 1))
                     g.DrawPath(pen, p);
             }
         }
@@ -366,9 +366,10 @@ namespace MusicPlayer
         void ShowVolumeMenu()
         {
             ContextMenuStrip m = new ContextMenuStrip();
-            m.BackColor = Color.FromArgb(40, 42, 48);
-            m.ForeColor = Color.FromArgb(232, 234, 237);
-            m.Font = Theme.MakeFont("Microsoft YaHei UI", 9f, FontStyle.Regular);
+            m.BackColor = T.Panel;
+            m.ForeColor = T.Text;
+            m.Font = T.BaseFont;
+            m.Closed += delegate { m.Dispose(); };
             m.Items.Add("音量：" + host.MiniVolume + "%");
             m.Items.Add(new ToolStripSeparator());
             for (int v = 100; v >= 0; v -= 20)
@@ -407,8 +408,11 @@ namespace MusicPlayer
         int Sf = 96;
         int S(int v) { return (int)Math.Round(v * (Sf / 96.0)); }
 
-        public MiniSeekBar()
+        readonly Theme T;
+
+        public MiniSeekBar(Theme theme)
         {
+            T = theme;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
         }
@@ -460,14 +464,15 @@ namespace MusicPlayer
             int cy = Height / 2;
             int h = S(4);
             int left = S(2), right = Width - S(2);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 62, 65, 71)))
+            using (SolidBrush b = new SolidBrush(T.Groove))
                 Round(g, b, new Rectangle(left, cy - h / 2, right - left, h), h / 2);
             int fx = left + (int)((right - left) * Ratio);
             if (fx > left)
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 79, 140, 255)))
+                using (SolidBrush b = new SolidBrush(T.Accent))
                     Round(g, b, new Rectangle(left, cy - h / 2, fx - left, h), h / 2);
-            using (SolidBrush b = new SolidBrush(Color.White))
-                g.FillEllipse(b, fx - S(4), cy - S(4), S(8), S(8));
+            if (DurationMs > 0)
+                using (SolidBrush b = new SolidBrush(T.Accent))
+                    g.FillEllipse(b, fx - S(4), cy - S(4), S(8), S(8));
         }
 
         static void Round(Graphics g, Brush b, Rectangle r, int radius)
@@ -493,20 +498,34 @@ namespace MusicPlayer
         Theme T;
         bool hover, down;
         public bool IsAccent = false;
-        string tip;
+        ToolTip tip;
 
         public MiniButton(string g, Theme theme, string tooltip)
         {
             glyph = g;
             T = theme;
-            tip = tooltip;
+            AccessibleName = tooltip;
+            AccessibleRole = AccessibleRole.PushButton;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
-            if (!string.IsNullOrEmpty(tip))
+            if (!string.IsNullOrEmpty(tooltip))
             {
-                ToolTip t = new ToolTip();
-                t.SetToolTip(this, tip);
+                tip = new ToolTip();
+                tip.SetToolTip(this, tooltip);
             }
+        }
+
+        public void SetGlyph(string value)
+        {
+            if (glyph == value) return;
+            glyph = value;
+            Invalidate();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && tip != null) tip.Dispose();
+            base.Dispose(disposing);
         }
 
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -518,13 +537,11 @@ namespace MusicPlayer
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color c = Color.FromArgb(215, 220, 228);
-            if (IsAccent) c = Color.FromArgb(79, 140, 255);
-            if (hover && !down) c = Color.FromArgb(255, 255, 255);
-            if (down) c = Color.FromArgb(150, 160, 175);
-            if (Width >= 32)
+            Color c = IsAccent ? T.AccentText : T.Text;
+            if (IsAccent || hover || down)
             {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(down ? 70 : (hover ? 50 : 30), 255, 255, 255)))
+                Color fill = IsAccent ? T.Accent : (down ? T.ButtonDown : T.ButtonHover);
+                using (SolidBrush b = new SolidBrush(fill))
                     g.FillEllipse(b, 0, 0, Width - 1, Height - 1);
             }
             using (Font f = Theme.MakeFont("Segoe MDL2 Assets", Width >= 32 ? 12f : 9.5f, FontStyle.Regular))
