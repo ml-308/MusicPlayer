@@ -682,15 +682,42 @@ namespace MusicPlayer
     // ============ 自绘歌曲列表（虚拟模式，可承载数万首） ============
     public class TrackListView : ListView
     {
+        public const string OfflineLabel = "离线";
         public Theme T;
         public Func<int, Track> Provider;
         public int PlayingIndex = -1;
         public List<int> FilteredMap;     // 可选：视图索引 -> 原始索引
-        public int SortColumnIndex = -1;
-        public bool SortAscending = true;
+        int sortColumnIndex = -1;
+        bool sortAscending = true;
 
-        Font rowGlyphFont;
-        Font sortGlyphFont;
+        public int SortColumnIndex
+        {
+            get { return sortColumnIndex; }
+            set
+            {
+                if (sortColumnIndex == value) return;
+                sortColumnIndex = value;
+                Invalidate(true);
+            }
+        }
+
+        public bool SortAscending
+        {
+            get { return sortAscending; }
+            set
+            {
+                if (sortAscending == value) return;
+                sortAscending = value;
+                Invalidate(true);
+            }
+        }
+
+        const TextFormatFlags RowTextFlags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+            TextFormatFlags.PreserveGraphicsClipping;
+        readonly ImageList rowMetrics;
+        readonly Font rowGlyphFont;
+        readonly Font sortGlyphFont;
         int hoverIndex = -1;
 
         public TrackListView(Theme t)
@@ -709,17 +736,35 @@ namespace MusicPlayer
             Font = t.BaseFont;
             DoubleBuffered = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
-            SmallImageList = new ImageList();
-            SmallImageList.ImageSize = new Size(1, 26);
-            rowGlyphFont = t.IconFontSized(9f);
+            // 原生 ListView 通过小图标列表确定行高；这里不存储任何封面。
+            rowMetrics = new ImageList { ImageSize = new Size(1, 52) };
+            SmallImageList = rowMetrics;
+            rowGlyphFont = t.IconFontSized(10f);
             sortGlyphFont = t.IconFontSized(8f);
         }
 
-        Track TrackAt(int index)
+        public void SetRowHeight(int height)
         {
-            if (Provider == null) return null;
-            return Provider(index);
+            height = Math.Max(1, Math.Min(256, height));
+            if (rowMetrics.ImageSize.Height == height) return;
+            rowMetrics.ImageSize = new Size(1, height);
+            Invalidate();
         }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                rowMetrics.Dispose();
+                rowGlyphFont.Dispose();
+                sortGlyphFont.Dispose();
+            }
+        }
+
+        int ScalePixels(int pixels) { return (int)Math.Round(pixels * DeviceDpi / 96.0); }
+
+        static bool IsNumeric(int column) { return column == 4 || column == 6 || column == 7; }
 
         int IndexAt(int x, int y)
         {
@@ -765,107 +810,124 @@ namespace MusicPlayer
 
         protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
         {
-            if (e.Bounds.Width < 24) return;
-            bool sorted = (e.ColumnIndex == SortColumnIndex);
+            if (e.Bounds.Width <= 0) return;
+            bool sorted = e.ColumnIndex == SortColumnIndex;
             using (SolidBrush b = new SolidBrush(sorted ? T.PanelAlt : T.HeaderBack))
                 e.Graphics.FillRectangle(b, e.Bounds);
-            using (SolidBrush b = new SolidBrush(sorted ? T.Text : T.HeaderText))
-            using (StringFormat sf = new StringFormat())
-            {
-                sf.LineAlignment = StringAlignment.Center;
-                bool numeric = (e.ColumnIndex == 4 || e.ColumnIndex == 6 || e.ColumnIndex == 7);
-                sf.Alignment = numeric ? StringAlignment.Far : StringAlignment.Near;
-                Rectangle r = e.Bounds;
-                r.X += 8;
-                r.Width -= sorted ? 24 : 16;
-                if (r.Width <= 0) return;
-                e.Graphics.DrawString(ColumnsSafe(e.ColumnIndex), T.BoldFont, b, r, sf);
-            }
-            if (sorted)
-            {
-                using (SolidBrush ab = new SolidBrush(T.Accent))
-                using (StringFormat gsf = new StringFormat())
-                {
-                    gsf.LineAlignment = StringAlignment.Center;
-                    gsf.Alignment = StringAlignment.Center;
-                    e.Graphics.DrawString(SortAscending ? Glyphs.ChevronUp : Glyphs.ChevronDown, sortGlyphFont, ab,
-                        new RectangleF(e.Bounds.Right - 20, e.Bounds.Top, 18, e.Bounds.Height), gsf);
-                }
-            }
-            using (Pen p = new Pen(T.Border))
-                e.Graphics.DrawLine(p, e.Bounds.Right - 1, e.Bounds.Top + 5, e.Bounds.Right - 1, e.Bounds.Bottom - 5);
-        }
 
-        string ColumnsSafe(int idx)
-        {
-            if (idx >= 0 && idx < Library.Columns.Length) return Library.Columns[idx];
-            return "";
+            int pad = ScalePixels(8);
+            int sortWidth = sorted ? ScalePixels(14) : 0;
+            Rectangle text = Rectangle.Inflate(e.Bounds, -pad, 0);
+            text.Width -= sortWidth;
+            if (text.Width > 0)
+            {
+                TextFormatFlags alignment = e.ColumnIndex == 0 ? TextFormatFlags.HorizontalCenter :
+                    IsNumeric(e.ColumnIndex) ? TextFormatFlags.Right : TextFormatFlags.Left;
+                TextRenderer.DrawText(e.Graphics, e.Header.Text, T.BoldFont, text, sorted ? T.Text : T.HeaderText,
+                    RowTextFlags | alignment);
+            }
+            if (sorted && text.Width > 0)
+            {
+                Rectangle arrow = new Rectangle(text.Right, text.Top, sortWidth, text.Height);
+                TextRenderer.DrawText(e.Graphics, SortAscending ? Glyphs.ChevronUp : Glyphs.ChevronDown,
+                    sortGlyphFont, arrow, T.Accent, RowTextFlags | TextFormatFlags.HorizontalCenter);
+            }
+            int lineInset = ScalePixels(5);
+            using (Pen p = new Pen(T.Border))
+                e.Graphics.DrawLine(p, e.Bounds.Right - 1, e.Bounds.Top + lineInset, e.Bounds.Right - 1, e.Bounds.Bottom - lineInset);
         }
 
         protected override void OnDrawItem(DrawListViewItemEventArgs e)
         {
-            bool sel = e.Item.Selected;
-            bool playing = (e.ItemIndex == PlayingIndex);
+            bool selected = e.Item.Selected;
+            bool playing = e.ItemIndex == PlayingIndex;
             Color back = (e.ItemIndex % 2 == 0) ? T.ListBack : T.ListAlt;
             if (playing) back = Draw.Blend(T.ListBack, T.Accent, T.IsDark ? 0.16 : 0.10);
-            if (e.ItemIndex == hoverIndex && !sel) back = Draw.Blend(back, T.Accent, 0.06);
-            if (sel) back = T.SelectionBack;
+            if (e.ItemIndex == hoverIndex && !selected) back = playing ? Draw.Blend(back, T.Accent, 0.06) : T.RowHover;
+            if (selected) back = T.SelectionBack;
 
             using (SolidBrush b = new SolidBrush(back))
                 e.Graphics.FillRectangle(b, e.Bounds);
 
-            if (e.Bounds.Height > 6)
+            int inset = ScalePixels(4);
+            if ((selected || playing) && e.Bounds.Height > 2 * inset)
             {
-                if (playing)
-                {
-                    using (SolidBrush b = new SolidBrush(sel ? T.SelectionText : T.Accent))
-                        e.Graphics.FillRectangle(b, e.Bounds.X, e.Bounds.Y + 3, 3, e.Bounds.Height - 6);
-                    using (SolidBrush b = new SolidBrush(sel ? T.SelectionText : T.TrackPlaying))
-                        e.Graphics.DrawString(Glyphs.Speaker, rowGlyphFont, b, 8, e.Bounds.Top + 5);
-                }
-                else if (sel)
-                {
-                    using (SolidBrush b = new SolidBrush(T.SelectionText))
-                        e.Graphics.FillRectangle(b, e.Bounds.X, e.Bounds.Y + 3, 3, e.Bounds.Height - 6);
-                }
+                using (SolidBrush b = new SolidBrush(selected ? T.SelectionText : T.Accent))
+                    e.Graphics.FillRectangle(b, e.Bounds.X, e.Bounds.Top + inset, ScalePixels(3), e.Bounds.Height - 2 * inset);
+            }
+            if (Focused && ShowFocusCues && e.Item.Focused)
+            {
+                Rectangle focus = Rectangle.Inflate(Rectangle.Intersect(e.Bounds, ClientRectangle), -1, -1);
+                if (focus.Width > 0 && focus.Height > 0)
+                    ControlPaint.DrawFocusRectangle(e.Graphics, focus, selected ? T.SelectionText : T.Text, back);
             }
         }
 
         protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e)
         {
-            Track t = TrackAt(e.ItemIndex);
-            if (t == null) return;
-            bool sel = e.Item.Selected;
-            Color fore = sel ? T.SelectionText : T.Text;
-            if (e.ColumnIndex > 1 && !sel) fore = T.SubText;
+            if (e.Header.Width <= 0) return;
+            Rectangle text = e.Bounds;
+            // 第一列的原生绘制范围在部分 Windows 版本上覆盖整行。
+            text.Width = Math.Min(e.Header.Width, text.Width);
+            text = Rectangle.Inflate(text, -ScalePixels(8), 0);
+            if (text.Width <= 0) return;
+
+            bool selected = e.Item.Selected;
             bool playing = e.ItemIndex == PlayingIndex;
-            if (playing && !sel && e.ColumnIndex <= 1) fore = T.TrackPlaying;
-            string text = CellText(t, e.ColumnIndex, e.ItemIndex);
-            if (text == null) return;
-            Rectangle r = e.Bounds;
-            bool numeric = (e.ColumnIndex == 4 || e.ColumnIndex == 6 || e.ColumnIndex == 7);
-            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-            flags |= numeric ? TextFormatFlags.Right : TextFormatFlags.Left;
-            int inset = e.ColumnIndex == 0 ? 24 : 8;
-            r.X += inset;
-            r.Width -= inset + 8;
-            if (r.Width <= 0) return;
-            TextRenderer.DrawText(e.Graphics, text, e.ColumnIndex == 1 && playing ? T.BoldFont : T.BaseFont, r, fore, flags);
+            Color primary = selected ? T.SelectionText : playing ? T.TrackPlaying : T.Text;
+            Color secondary = selected ? Draw.Blend(T.SelectionText, T.SubText, 0.65) : T.SubText;
+            if (e.ColumnIndex == 0)
+            {
+                TextRenderer.DrawText(e.Graphics, playing ? Glyphs.Speaker : (e.ItemIndex + 1).ToString(),
+                    playing ? rowGlyphFont : T.BaseFont, text, playing ? primary : secondary,
+                    RowTextFlags | TextFormatFlags.HorizontalCenter);
+                return;
+            }
+
+            Track track = Provider == null ? null : Provider(e.ItemIndex);
+            if (track == null) return;
+            if (e.ColumnIndex == 1)
+            {
+                DrawSong(e.Graphics, track, text, primary, secondary);
+                return;
+            }
+            TextFormatFlags alignment = IsNumeric(e.ColumnIndex) ? TextFormatFlags.Right : TextFormatFlags.Left;
+            TextRenderer.DrawText(e.Graphics, DetailText(track, e.ColumnIndex), T.BaseFont, text, secondary,
+                RowTextFlags | alignment);
         }
 
-        string CellText(Track t, int col, int viewIndex)
+        void DrawSong(Graphics graphics, Track track, Rectangle bounds, Color primary, Color secondary)
         {
-            switch (col)
+            int titleHeight = (int)Math.Ceiling(T.BoldFont.GetHeight(graphics)) + ScalePixels(2);
+            int metaHeight = (int)Math.Ceiling(T.SmallFont.GetHeight(graphics)) + ScalePixels(2);
+            int gap = ScalePixels(2);
+            int blockHeight = titleHeight + gap + metaHeight;
+            if (blockHeight > bounds.Height)
             {
-                case 0: return (viewIndex + 1).ToString();
-                case 1: return t.DisplayTitle;
-                case 2: return t.DisplayArtist;
-                case 3: return t.DisplayAlbum;
-                case 4: return Library.FormatDuration(t.Duration);
-                case 5: return t.Ext.TrimStart('.').ToUpperInvariant();
-                case 6: return Library.FormatBitrate(t.Bitrate);
-                case 7: return Library.FormatSize(t.Size);
-                case 8: return t.Path;
+                TextRenderer.DrawText(graphics, track.DisplayTitle, T.BoldFont, bounds, primary, RowTextFlags);
+                return;
+            }
+            int top = bounds.Top + (bounds.Height - blockHeight) / 2;
+            Rectangle titleBounds = new Rectangle(bounds.X, top, bounds.Width, titleHeight);
+            Rectangle metaBounds = new Rectangle(bounds.X, titleBounds.Bottom + gap, bounds.Width, metaHeight);
+            string metadata = track.DisplayArtist;
+            if (!string.IsNullOrWhiteSpace(track.DisplayAlbum)) metadata += " · " + track.DisplayAlbum;
+            if (track.IsOffline) metadata = OfflineLabel + " · " + metadata;
+            TextRenderer.DrawText(graphics, track.DisplayTitle, T.BoldFont, titleBounds, primary, RowTextFlags);
+            TextRenderer.DrawText(graphics, metadata, T.SmallFont, metaBounds, secondary, RowTextFlags);
+        }
+
+        static string DetailText(Track track, int column)
+        {
+            switch (column)
+            {
+                case 2: return track.DisplayArtist;
+                case 3: return track.DisplayAlbum;
+                case 4: return Library.FormatDuration(track.Duration);
+                case 5: return (track.Ext ?? "").TrimStart('.').ToUpperInvariant();
+                case 6: return Library.FormatBitrate(track.Bitrate);
+                case 7: return Library.FormatSize(track.Size);
+                case 8: return track.Path;
             }
             return "";
         }

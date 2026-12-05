@@ -275,7 +275,7 @@ namespace MusicPlayer
             AddLabel(p, "界面主题", 16, 18, 120);
             cboTheme = AddCombo(p, 150, 16, 170, new string[] { "深色（推荐）", "浅色" }, s.Theme == "light" ? 1 : 0);
             chkScanStart = AddCheck(p, "启动程序时自动扫描音乐文件夹", 16, 54, 570, s.ScanOnStart);
-            chkRemember = AddCheck(p, "记住播放列表与上次播放位置", 16, 82, 570, s.RememberState);
+            chkRemember = AddCheck(p, "记住上次播放的歌曲与进度", 16, 82, 570, s.RememberState);
             chkCover = AddCheck(p, "显示歌曲封面（按需读取，不影响扫描速度）", 16, 110, 570, s.ShowCover);
             chkTray = AddCheck(p, "点击关闭按钮时最小化到系统托盘", 16, 138, 570, s.MinimizeToTrayInstead);
             chkCache = AddCheck(p, "使用扫描缓存（第二次扫描明显更快）", 16, 166, 570, s.UseCache);
@@ -629,7 +629,6 @@ namespace MusicPlayer
             }
             if (ext.Count > 0) s.Extensions = ext;
 
-            s.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "MusicPlayer.config.json"));
         }
     }
 }

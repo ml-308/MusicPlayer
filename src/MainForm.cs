@@ -24,7 +24,6 @@ namespace MusicPlayer
         Theme T;
         System.Windows.Forms.Timer timer;
         volatile bool scanning = false;
-        volatile bool scanCancel = false;
         string coverPathLoaded = "";
         Image coverImage = null;
         DateTime sleepUntil = DateTime.MinValue;
@@ -70,9 +69,6 @@ namespace MusicPlayer
         string activePlaylistName = "";        // 空 = 全部歌曲
         HashSet<string> activePaths = null;    // 当前歌单的路径集合（null = 不过滤）
 
-        // ---------- 去重索引（导入 / 扫描时跳过重复歌曲） ----------
-        HashSet<string> knownPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        Dictionary<string, int> knownKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         TrackListView list;
         CoverView cover;
         Label lblTitle, lblInfo, lblPos, lblDur, lblVolume, lblStatusLeft, lblStatusMid, lblStatusRight;
@@ -118,6 +114,7 @@ namespace MusicPlayer
             AllowDrop = true;
             KeyPreview = true;
 
+            showTrackDetails = settings.ShowTrackDetails;
             sortColumn = settings.SortColumn;
             sortAsc = settings.SortAsc;
             LoadPlaylistsFromStore();
@@ -190,7 +187,7 @@ namespace MusicPlayer
                 BuildMini();
                 try { SendMessage(txtSearch.Handle, EM_SETCUEBANNER, (IntPtr)1, "搜索歌曲 / 艺术家 / 专辑"); } catch { }
                 if (settings.CheckUpdateOnStart || UpdateKit.UpdateCheck.ForceNow) UpdateKit.UpdatePrompt.ScheduleAutoCheck(this);
-                if (!restorePending && settings.ScanOnStart && settings.Folders.Count > 0 && allTracks.Count == 0) StartScan();
+
             };
         }
 
@@ -424,11 +421,17 @@ namespace MusicPlayer
                 string[] cells = new string[Library.Columns.Length];
                 if (track != null)
                 {
-                    cells[0] = (e.ItemIndex + 1).ToString();
+                    cells[0] = (e.ItemIndex + 1) + " · " + track.DisplayTitle + " · " + track.DisplayArtist +
+                        (track.DisplayAlbum.Length == 0 ? "" : " · " + track.DisplayAlbum) +
+                        " · " + Library.FormatDuration(track.Duration) + (track.IsOffline ? " · 文件暂不可用" : "");
                     cells[1] = track.DisplayTitle;
                     cells[2] = track.DisplayArtist;
                     cells[3] = track.DisplayAlbum;
                     cells[4] = Library.FormatDuration(track.Duration);
+                    cells[5] = track.Ext.TrimStart('.').ToUpperInvariant();
+                    cells[6] = Library.FormatBitrate(track.Bitrate);
+                    cells[7] = Library.FormatSize(track.Size);
+                    cells[8] = track.Path;
                 }
                 e.Item = new ListViewItem(cells);
             };
@@ -785,15 +788,7 @@ namespace MusicPlayer
             SetHeight(nowBar, 104);
             SetHeight(statusBar, 24);
             SetHeight(listHeader, 84);
-            try
-            {
-                if (list.SmallImageList != null && list.SmallImageList.ImageSize.Height != S(34))
-                {
-                    list.SmallImageList.ImageSize = new Size(1, S(34));
-                    list.Invalidate();
-                }
-            }
-            catch { }
+            list.SetRowHeight(S(52));
         }
 
         void SetHeight(Control c, int h)
@@ -1002,220 +997,6 @@ namespace MusicPlayer
         }
 
         // ================= 扫描 =================
-        void StartScan()
-        {
-            if (scanning)
-            {
-                scanCancel = true;
-                return;
-            }
-            if (settings.Folders.Count == 0)
-            {
-                MessageBox.Show(this, "请先在左侧「添加文件夹」中添加音乐文件夹，或把文件夹直接拖进窗口。", "提示",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            scanCancel = false;
-            scanning = true;
-            SetStatus("正在扫描音乐文件…", TimeSpan.Zero);
-            UpdateEmptyState();
-            DateTime t0 = DateTime.Now;
-
-            Thread th = new Thread(delegate()
-            {
-                List<Track> mine = new List<Track>();
-                try
-                {
-                    List<string> files = Library.CollectFiles(settings.Folders, settings, delegate() { return scanCancel; },
-                        delegate(string dir) { PostText("正在扫描：" + dir); });
-
-                    // 第一阶段：先把文件加入列表（不含标签），界面立刻有内容
-                    List<Track> batch = new List<Track>(256);
-                    for (int i = 0; i < files.Count; i++)
-                    {
-                        if (scanCancel) break;
-                        Track t = Library.MakeTrack(files[i]);
-                        mine.Add(t);
-                        batch.Add(t);
-                        if (batch.Count >= 200)
-                        {
-                            List<Track> b2 = batch;
-                            batch = new List<Track>(256);
-                            PostTracks(b2);
-                        }
-                    }
-                    if (batch.Count > 0) PostTracks(batch);
-
-                    int total = mine.Count;
-                    PostText("正在读取音乐信息… 0/" + total);
-
-                    // 第二阶段：逐个读取标签（只读文件头，不加载整首音乐）
-                    int done = 0;
-                    int lastUi = 0;
-                    for (int i = 0; i < mine.Count; i++)
-                    {
-                        if (scanCancel) break;
-                        Track t = mine[i];
-                        Library.FillTags(t, settings.UseCache ? cache : null, settings);
-                        done++;
-                        if (done % 20 == 0)
-                        {
-                            int now = Environment.TickCount;
-                            if (now - lastUi >= 150)
-                            {
-                                lastUi = now;
-                                int d0 = done;
-                                PostStatus(string.Format("正在读取音乐信息… {0}/{1}", d0, total));
-                            }
-                        }
-                    }
-                    try { if (cache != null) cache.Save(cachePath); } catch { }
-                    PostFinish(mine.Count, t0);
-                }
-                catch (Exception ex)
-                {
-                    string msg = ex.Message;
-                    PostText("扫描出错：" + msg);
-                    PostFinish(-1, t0);
-                }
-            });
-            th.IsBackground = true;
-            th.SetApartmentState(ApartmentState.STA);
-            th.Start();
-        }
-
-        void PostTracks(List<Track> batch)
-        {
-            try { BeginInvoke((MethodInvoker)delegate { AddTracks(batch); }); } catch { }
-        }
-
-        void PostText(string text)
-        {
-            try { BeginInvoke((MethodInvoker)delegate { SetStatus(text, TimeSpan.Zero); }); } catch { }
-        }
-
-        void PostStatus(string text)
-        {
-            try
-            {
-                BeginInvoke((MethodInvoker)delegate
-                {
-                    SetStatus(text, TimeSpan.Zero);
-                    list.Invalidate();
-                    UpdateStatus();
-                });
-            }
-            catch { }
-        }
-
-        void PostFinish(int total, DateTime t0)
-        {
-            try
-            {
-                BeginInvoke((MethodInvoker)delegate
-                {
-                    scanning = false;
-                    if (sortColumn > 0) ApplySort();
-                    if (total >= 0) SetStatus(string.Format("扫描完成：{0} 首，用时 {1:0.0} 秒", total, (DateTime.Now - t0).TotalSeconds));
-                    statsDirty = true;
-                    list.Invalidate();
-                    UpdateStatus();
-                    UpdateEmptyState();
-                    SaveLibraryNow();          // 扫描完成后立即写入曲库文件
-                });
-            }
-            catch { }
-        }
-
-        // ================= 去重：同一路径，或「标题+艺术家+大小」相同的都算重复 =================
-        static string DupKey(Track t)
-        {
-            if (t == null) return null;
-            string title = (t.Title ?? "").Trim();
-            if (title.Length == 0) return null;
-            return title.ToLowerInvariant() + "|" + (t.Artist ?? "").Trim().ToLowerInvariant() + "|" + t.Size;
-        }
-
-        void RememberTrack(Track t)
-        {
-            if (t == null) return;
-            if (!string.IsNullOrEmpty(t.Path)) knownPaths.Add(t.Path);
-            string k = DupKey(t);
-            if (k != null)
-            {
-                int c;
-                knownKeys.TryGetValue(k, out c);
-                knownKeys[k] = c + 1;
-            }
-        }
-
-        void ForgetTrack(Track t)
-        {
-            if (t == null) return;
-            if (!string.IsNullOrEmpty(t.Path)) knownPaths.Remove(t.Path);
-            string k = DupKey(t);
-            if (k == null) return;
-            int c;
-            if (knownKeys.TryGetValue(k, out c))
-            {
-                if (c <= 1) knownKeys.Remove(k);
-                else knownKeys[k] = c - 1;
-            }
-        }
-
-        void RebuildKnownIndex()
-        {
-            knownPaths.Clear();
-            knownKeys.Clear();
-            for (int i = 0; i < allTracks.Count; i++) RememberTrack(allTracks[i]);
-        }
-
-        bool IsDuplicate(Track t)
-        {
-            if (t == null) return true;
-            if (!string.IsNullOrEmpty(t.Path) && knownPaths.Contains(t.Path)) return true;
-            string k = DupKey(t);
-            return k != null && knownKeys.ContainsKey(k);
-        }
-
-        // 返回被跳过的重复数量，方便调用方提示
-        int AddTracks(List<Track> batch)
-        {
-            if (batch == null || batch.Count == 0) return 0;
-            List<Track> unique = new List<Track>(batch.Count);
-            int skipped = 0;
-            for (int i = 0; i < batch.Count; i++)
-            {
-                Track t = batch[i];
-                if (IsDuplicate(t)) { skipped++; continue; }
-                unique.Add(t);
-                RememberTrack(t);
-            }
-            if (unique.Count == 0)
-            {
-                if (skipped > 0) SetStatus(string.Format("已跳过 {0} 首重复歌曲", skipped));
-                return skipped;
-            }
-
-            allTracks.AddRange(unique);
-            string q = txtSearch.Text.Trim();
-            HashSet<string> set = activePaths;
-            for (int i = 0; i < unique.Count; i++)
-            {
-                Track t = unique[i];
-                if (set != null && !set.Contains(t.Path)) continue;
-                if (q.Length == 0 || Matches(t, q)) view.Add(t);
-            }
-            if (!ReferenceEquals(playlist.Tracks, view)) playlist.Tracks = view;
-            SetVirtualSize(view.Count);
-            statsDirty = true;
-            list.Invalidate();
-            UpdateStatus();
-            UpdateEmptyState();
-            if (skipped > 0) SetStatus(string.Format("已跳过 {0} 首重复歌曲", skipped));
-            return skipped;
-        }
-
         static bool ContainsQ(string src, string q)
         {
             return src != null && src.Length >= q.Length && src.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -1275,6 +1056,7 @@ namespace MusicPlayer
                 try { list.VirtualListSize = 0; list.VirtualListSize = count; }
                 catch { }
             }
+            FitColumns();
         }
 
         // 无论输入框是否为空都重建视图，保证「清空搜索后列表一定还原」
@@ -1355,6 +1137,7 @@ namespace MusicPlayer
 
         void AddFolders()
         {
+            if (!CanImport()) return;
             FolderBrowserDialog d = new FolderBrowserDialog();
             d.Description = "选择音乐文件夹（会自动扫描其中的音乐文件）";
             if (d.ShowDialog(this) == DialogResult.OK)
@@ -1370,27 +1153,16 @@ namespace MusicPlayer
 
         void AddFiles()
         {
-            OpenFileDialog d = new OpenFileDialog();
-            d.Multiselect = true;
-            d.Filter = "音频文件|*.mp3;*.wav;*.wma;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.opus;*.aif;*.aiff;*.ape;*.wv;*.mp4;*.mka|所有文件|*.*";
-            if (d.ShowDialog(this) == DialogResult.OK)
+            if (!CanImport()) return;
+            using (var dialog = new OpenFileDialog())
             {
-                List<Track> batch = new List<Track>();
-                foreach (string f in d.FileNames)
-                {
-                    Track t = Library.MakeTrack(f);
-                    Library.FillTags(t, settings.UseCache ? cache : null, settings);
-                    batch.Add(t);
-                }
-                int skipped = AddTracks(batch);
-                if (settings.SortColumn > 0) ApplySort();
-                SetStatus(skipped > 0
-                    ? string.Format("已添加 {0} 个文件，跳过 {1} 首重复", batch.Count - skipped, skipped)
-                    : string.Format("已添加 {0} 个文件", batch.Count));
+                dialog.Multiselect = true;
+                dialog.Filter = "音频文件|*.mp3;*.wav;*.wma;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.opus;*.aif;*.aiff;*.ape;*.wv;*.mp4;*.mka|所有文件|*.*";
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    ImportMusic(new List<string>(dialog.FileNames), "添加文件", false);
             }
         }
 
-        // 在歌单里按 Delete 只把歌曲移出歌单，在曲库里才是彻底移除
         void RemoveSelected()
         {
             if (list.SelectedIndices.Count == 0) return;
@@ -1400,14 +1172,14 @@ namespace MusicPlayer
 
         void RemoveFromLibrary()
         {
-            if (list.SelectedIndices.Count == 0) return;
+            if (!CanImport() || list.SelectedIndices.Count == 0) return;
             HashSet<Track> removed = new HashSet<Track>();
             foreach (int i in list.SelectedIndices)
                 if (i >= 0 && i < view.Count) removed.Add(view[i]);
             if (removed.Count == 0) return;
 
             list.SelectedIndices.Clear();
-            foreach (Track t in removed) ForgetTrack(t);
+            libraryDirty = true;
             allTracks.RemoveAll(delegate(Track t) { return removed.Contains(t); });
             view.RemoveAll(delegate(Track t) { return removed.Contains(t); });
             if (playingTrack != null && removed.Contains(playingTrack))
@@ -1425,7 +1197,7 @@ namespace MusicPlayer
 
         void ClearList()
         {
-            if (allTracks.Count == 0) return;
+            if (!CanImport() || allTracks.Count == 0) return;
             if (MessageBox.Show(this, "确定清空当前播放列表吗？（不会删除磁盘文件）", "清空列表",
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             playlist.StopAfterCurrent = false;
@@ -1434,8 +1206,7 @@ namespace MusicPlayer
             allTracks.Clear();
             view.Clear();
             playlist.Clear();
-            knownPaths.Clear();
-            knownKeys.Clear();
+            libraryDirty = true;
             playingTrack = null;
             list.PlayingIndex = -1;
             SetVirtualSize(0);
@@ -1450,7 +1221,13 @@ namespace MusicPlayer
             statsDirty = true;
             UpdateStatus();
             UpdateEmptyState();
-            SetStatus("列表已清空");
+            if (SaveLibraryNow())
+            {
+                settings.LastPlaylist.Clear();
+                settings.DataVersion = CurrentDataVersion;
+                settings.Save(configPath);
+                SetStatus("列表已清空");
+            }
         }
 
         void ShuffleList()
@@ -1468,21 +1245,13 @@ namespace MusicPlayer
 
         void ImportPlaylist()
         {
-            OpenFileDialog d = new OpenFileDialog();
-            d.Filter = "播放列表 (*.m3u;*.m3u8)|*.m3u;*.m3u8|所有文件|*.*";
-            if (d.ShowDialog(this) != DialogResult.OK) return;
-            List<string> files = Playlist.ImportM3U(d.FileName);
-            List<Track> batch = new List<Track>();
-            foreach (string f in files)
+            if (!CanImport()) return;
+            using (var dialog = new OpenFileDialog())
             {
-                Track t = Library.MakeTrack(f);
-                Library.FillTags(t, settings.UseCache ? cache : null, settings);
-                batch.Add(t);
+                dialog.Filter = "播放列表 (*.m3u;*.m3u8)|*.m3u;*.m3u8|所有文件|*.*";
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    ImportMusic(Playlist.ImportM3U(dialog.FileName), "导入播放列表", false);
             }
-            int skipped = AddTracks(batch);
-            SetStatus(skipped > 0
-                ? string.Format("已导入 {0} 首，跳过 {1} 首重复", batch.Count - skipped, skipped)
-                : string.Format("已导入 {0} 首", batch.Count));
         }
 
         void ExportPlaylist()
@@ -1503,21 +1272,36 @@ namespace MusicPlayer
             PlayAt(list.SelectedIndices[0]);
         }
 
-        void PlayAt(int index)
+        void PlayAt(int index, long startPosition = 0)
         {
             if (index < 0 || index >= view.Count) return;
             Track t = view[index];
+            if (!File.Exists(t.Path))
+            {
+                t.IsOffline = true;
+                list.Invalidate();
+                SetStatus("文件暂不可用：" + t.DisplayTitle);
+                return;
+            }
+            if (t.IsOffline)
+            {
+                Track fresh = Library.MakeTrack(t.Path);
+                Library.FillTags(fresh, settings.UseCache ? cache : null, settings);
+                CopyTrackTags(t, fresh);
+                libraryDirty = true;
+            }
             playingTrack = t;
             playlist.Tracks = view;
             playlist.Current = index;
             list.PlayingIndex = index;
             engine.Volume = muted ? 0 : settings.Volume;
-            engine.PlayTrack(t.Path, 0);
+            resumePosition = 0;
+            engine.PlayTrack(t.Path, startPosition);
             UpdatePlayButton();
             list.EnsureVisible(index);
             list.Invalidate();
             UpdateNowPlayingUI(t);
-            SaveStateSoon();
+
             RestartIdleClock();          // 换歌后重新计“无操作”时间
             if (miniMode && mini != null && !mini.IsDisposed)
             {
@@ -1532,8 +1316,9 @@ namespace MusicPlayer
             {
                 if (view.Count > 0)
                 {
-                    int idx = (list.SelectedIndices.Count > 0) ? list.SelectedIndices[0] : 0;
-                    PlayAt(idx);
+                    int idx = list.SelectedIndices.Count > 0 ? list.SelectedIndices[0] : view.IndexOf(playingTrack);
+                    if (idx < 0) idx = view.FindIndex(t => !t.IsOffline);
+                    if (idx >= 0) PlayAt(idx, view[idx] == playingTrack ? resumePosition : 0);
                 }
                 return;
             }
@@ -1557,6 +1342,16 @@ namespace MusicPlayer
                 if (playlist.StopAfterCurrent) { StopPlay(); return; }
             }
             n = playlist.NextIndex(auto);
+            if (n >= 0 && view[n].IsOffline)
+            {
+                int first = n;
+                do
+                {
+                    n++;
+                    if (n >= view.Count) n = playlist.Mode == "sequential" ? -1 : 0;
+                } while (n >= 0 && n != first && view[n].IsOffline);
+                if (n == first) n = -1;
+            }
             if (n < 0)
             {
                 StopPlay();
@@ -1685,7 +1480,6 @@ namespace MusicPlayer
 
         void OnTrackEnded()
         {
-            if (playlist.Mode == "repeatOne") { PlayAt(playlist.Current); return; }
             NextTrack(true);
         }
 
@@ -1844,7 +1638,8 @@ namespace MusicPlayer
             if (lblStatusMid.Text != mid) lblStatusMid.Text = mid;
 
             string right = "";
-            if (scanning) right = "扫描中…";
+            if (restorePending) right = "读取曲库中…";
+            else if (scanning) right = "正在处理音乐…";
             else if (sleepUntil != DateTime.MinValue)
             {
                 TimeSpan ts = sleepUntil - DateTime.Now;
@@ -1910,34 +1705,7 @@ namespace MusicPlayer
         void OnDragDrop(object s, DragEventArgs e)
         {
             string[] items = (string[])e.Data.GetData(DataFormats.FileDrop);
-            if (items == null || items.Length == 0) return;
-            List<Track> batch = new List<Track>();
-            foreach (string it in items)
-            {
-                if (Directory.Exists(it))
-                {
-                    List<string> files = Library.CollectFiles(new List<string>(new string[] { it }), settings, null, null);
-                    foreach (string f in files)
-                    {
-                        Track t = Library.MakeTrack(f);
-                        Library.FillTags(t, settings.UseCache ? cache : null, settings);
-                        batch.Add(t);
-                    }
-                }
-                else if (File.Exists(it))
-                {
-                    Track t = Library.MakeTrack(it);
-                    Library.FillTags(t, settings.UseCache ? cache : null, settings);
-                    batch.Add(t);
-                }
-            }
-            if (batch.Count > 0)
-            {
-                int skipped = AddTracks(batch);
-                SetStatus(skipped > 0
-                    ? string.Format("已添加 {0} 首，跳过 {1} 首重复", batch.Count - skipped, skipped)
-                    : string.Format("已添加 {0} 首", batch.Count));
-            }
+            if (items != null && items.Length > 0) ImportMusic(new List<string>(items), "拖放导入", false);
         }
 
         void RevealSelected()
@@ -2006,7 +1774,12 @@ namespace MusicPlayer
         // ================= 设置 =================
         void OpenSettings()
         {
+            if (!CanImport()) return;
+            if (libraryDirty && !libraryReadFailed && !SaveLibraryNow()) return;
+            string oldLibrarySetting = settings.LibraryFile;
+            string oldPlaylistSetting = settings.PlaylistFile;
             string oldLibraryFile = settings.ResolveLibraryFile();
+            string oldPlaylistFile = settings.ResolvePlaylistFile();
             SettingsForm f = new SettingsForm(settings, cache);
             if (f.ShowDialog(this) == DialogResult.OK)
             {
@@ -2020,7 +1793,21 @@ namespace MusicPlayer
 
                 // 歌单文件位置可能变了：重新读取并刷新侧边栏
                 string newPlFile = settings.ResolvePlaylistFile();
-                LoadPlaylistsFromStore();
+                if (!string.Equals(newPlFile, oldPlaylistFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    List<PlaylistDef> existingPlaylists;
+                    if (PlaylistStore.TryLoad(newPlFile, out existingPlaylists))
+                    {
+                        settings.Playlists = existingPlaylists;
+                        NormalizePlaylistPaths();
+                        settings.ClearLegacyPlaylists();
+                    }
+                    else if (PlaylistStore.Exists(newPlFile) || !SavePlaylists())
+                    {
+                        settings.PlaylistFile = oldPlaylistSetting;
+                        SetStatus("无法切换歌单文件，已保留原位置。", TimeSpan.FromSeconds(10));
+                    }
+                }
                 if (settings.FindPlaylist(activePlaylistName) == null) activePlaylistName = "";
                 settings.ActivePlaylist = activePlaylistName;
                 ApplyLyricsDirs();
@@ -2028,18 +1815,27 @@ namespace MusicPlayer
                 RebuildPlaylistNav();
                 ApplyFilter();
 
-                SavePlaylists();
-                settings.Save(configPath);
-
-                // 曲库文件位置变了：已有内容就加载它，否则把当前曲库写过去
                 string newLibFile = settings.ResolveLibraryFile();
                 if (!string.Equals(newLibFile, oldLibraryFile, StringComparison.OrdinalIgnoreCase))
                 {
-                    List<LibraryEntry> existing = LibraryStore.Load(newLibFile);
-                    if (existing.Count > 0) RestoreLibraryFrom(existing);
-                    else SaveLibraryNow();
+                    if (LibraryStore.Exists(newLibFile)) RestoreLibrary(newLibFile, true, oldLibrarySetting, f.RequestScan);
+                    else
+                    {
+                        bool previousReadFailed = libraryReadFailed;
+                        libraryReadFailed = false;
+                        libraryDirty = true;
+                        if (!SaveLibraryNow())
+                        {
+                            settings.LibraryFile = oldLibrarySetting;
+                            libraryReadFailed = previousReadFailed;
+                        }
+                    }
                 }
-                SetStatus("歌单文件：" + newPlFile + "    曲库文件：" + newLibFile, TimeSpan.FromSeconds(10));
+                if (!restorePending)
+                {
+                    settings.Save(configPath);
+                    if (f.RequestScan) StartScan();
+                }
                 if (settings.SleepTimerMinutes > 0)
                 {
                     sleepUntil = DateTime.Now.AddMinutes(settings.SleepTimerMinutes);
@@ -2071,7 +1867,7 @@ namespace MusicPlayer
         }
 
         // ================= 状态保存 =================
-        void SaveStateSoon() { }
+
 
         // ================= 迷你模式（播放中无操作自动收起） =================
         void HookActivity(Control root)
@@ -2423,239 +2219,7 @@ namespace MusicPlayer
             catch (Exception ex) { SetStatus("歌词窗口出错：" + ex.Message); }
         }
 
-        void SaveState()
-        {
-            try
-            {
-                settings.WindowW = (int)Math.Round(Width * 96.0 / Sf);
-                settings.WindowH = (int)Math.Round(Height * 96.0 / Sf);
-                settings.WindowX = (WindowState == FormWindowState.Normal) ? Left : settings.WindowX;
-                settings.WindowY = (WindowState == FormWindowState.Normal) ? Top : settings.WindowY;
-                settings.SortColumn = sortColumn;
-                settings.SortAsc = sortAsc;
-                settings.PlayMode = playlist.Mode;
-                if (settings.RememberState)
-                {
-                    settings.LastTrack = playlist.CurrentTrack != null ? playlist.CurrentTrack.Path : "";
-                    settings.LastPositionMs = engine != null ? engine.PositionMs : 0;
-                }
-                // 曲库（全部歌曲）单独写到自定义/默认位置，不再撑大 config.json
-                SaveLibraryNow();
-                settings.LastPlaylist = new List<string>();
-                settings.Save(configPath);
-                if (cache != null) cache.Save(cachePath);
-            }
-            catch { }
-        }
 
-        // 把「全部歌曲」写入曲库文件（含 SHA256，位置可在 设置 → 常规 自定义）
-        void SaveLibraryNow()
-        {
-            try
-            {
-                List<LibraryEntry> list = new List<LibraryEntry>(allTracks.Count);
-                for (int i = 0; i < allTracks.Count; i++)
-                {
-                    Track t = allTracks[i];
-                    if (t == null || string.IsNullOrEmpty(t.Path)) continue;
-                    LibraryEntry e = new LibraryEntry(t.Path);
-                    e.Hash = t.Hash ?? "";
-                    e.Size = t.Size;
-                    e.MTime = t.MTime;
-                    list.Add(e);
-                }
-                LibraryStore.Save(settings.ResolveLibraryFile(), list);
-            }
-            catch { }
-        }
-
-        // 读取曲库文件；旧版本存在 config.json 的 lastPlaylist 会被迁移过来
-        List<LibraryEntry> LoadLibraryPaths()
-        {
-            List<LibraryEntry> entries = new List<LibraryEntry>();
-            try { entries = LibraryStore.Load(settings.ResolveLibraryFile()); }
-            catch { }
-            if (entries.Count == 0 && settings.LastPlaylist.Count > 0)
-            {
-                for (int i = 0; i < settings.LastPlaylist.Count; i++)
-                    entries.Add(new LibraryEntry(settings.LastPlaylist[i]));
-                try
-                {
-                    LibraryStore.Save(settings.ResolveLibraryFile(), entries);
-                    settings.LastPlaylist = new List<string>();
-                    settings.Save(configPath);
-                }
-                catch { }
-            }
-            return entries;
-        }
-
-        // 恢复上次播放列表：读标签放到后台线程，窗口先出来，启动不再卡住
-        void RestoreState()
-        {
-            if (!settings.RememberState) return;
-            List<LibraryEntry> saved = LoadLibraryPaths();
-            if (saved.Count == 0) return;
-            // 保留旧文件里记录的 SHA256，重扫描时可直接复用
-            Dictionary<string, string> savedHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < saved.Count; i++)
-                if (!string.IsNullOrEmpty(saved[i].Hash)) savedHash[saved[i].Path] = saved[i].Hash;
-            string[] paths = new string[saved.Count];
-            for (int i = 0; i < saved.Count; i++) paths[i] = saved[i].Path;
-
-            bool useCache = settings.UseCache;
-            restorePending = true;
-            UpdateEmptyState();
-            IntPtr h = Handle;      // 提前建好窗口句柄，后台线程才能安全地 BeginInvoke
-            if (h == IntPtr.Zero) restorePending = false;
-
-            Thread th = new Thread(delegate()
-            {
-                List<Track> batch = new List<Track>();
-                try
-                {
-                    // 只恢复一部分，保证启动速度；从上次播放的歌曲附近开始，避免它被裁掉
-                    int limit = Math.Min(paths.Length, 5000);
-                    int start = 0;
-                    if (paths.Length > limit)
-                    {
-                        for (int i = 0; i < paths.Length; i++)
-                        {
-                            if (string.Equals(paths[i], settings.LastTrack, StringComparison.OrdinalIgnoreCase))
-                            {
-                                start = Math.Max(0, Math.Min(i - limit / 2, paths.Length - limit));
-                                break;
-                            }
-                        }
-                    }
-                    for (int i = start; i < paths.Length && batch.Count < limit; i++)
-                    {
-                        string p = paths[i];
-                        try { if (!File.Exists(p)) continue; }
-                        catch { continue; }
-                        Track t = Library.MakeTrack(p);
-                        Library.FillTags(t, useCache ? cache : null, settings);
-                        string sh;
-                        if (savedHash.TryGetValue(p, out sh)) t.Hash = sh;
-                        batch.Add(t);
-                    }
-                }
-                catch { }
-                for (int attempt = 0; attempt < 3; attempt++)
-                {
-                    try
-                    {
-                        BeginInvoke((MethodInvoker)delegate
-                        {
-                            restorePending = false;
-                            ApplyRestored(batch);
-                        });
-                        return;
-                    }
-                    catch { Thread.Sleep(200); }
-                }
-                restorePending = false;
-            });
-            th.IsBackground = true;
-            th.Start();
-        }
-
-        // 换曲库文件位置时：用新文件里的列表替换当前曲库（后台读标签，界面不卡）
-        void RestoreLibraryFrom(List<LibraryEntry> entries)
-        {
-            if (entries == null || entries.Count == 0) return;
-            string[] arr = new string[entries.Count];
-            Dictionary<string, string> hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < entries.Count; i++)
-            {
-                arr[i] = entries[i].Path;
-                if (!string.IsNullOrEmpty(entries[i].Hash)) hashes[entries[i].Path] = entries[i].Hash;
-            }
-            bool useCache = settings.UseCache;
-            restorePending = true;
-            UpdateEmptyState();
-            IntPtr h = Handle;
-            if (h == IntPtr.Zero) restorePending = false;
-
-            Thread th = new Thread(delegate()
-            {
-                List<Track> batch = new List<Track>();
-                try
-                {
-                    int limit = Math.Min(arr.Length, 20000);
-                    for (int i = 0; i < limit; i++)
-                    {
-                        string p = arr[i];
-                        try { if (!File.Exists(p)) continue; }
-                        catch { continue; }
-                        Track t = Library.MakeTrack(p);
-                        Library.FillTags(t, useCache ? cache : null, settings);
-                        string hh;
-                        if (hashes.TryGetValue(p, out hh)) t.Hash = hh;
-                        batch.Add(t);
-                    }
-                }
-                catch { }
-                for (int attempt = 0; attempt < 3; attempt++)
-                {
-                    try
-                    {
-                        BeginInvoke((MethodInvoker)delegate
-                        {
-                            restorePending = false;
-                            allTracks.Clear();
-                            view.Clear();
-                            knownPaths.Clear();
-                            knownKeys.Clear();
-                            playingTrack = null;
-                            allTracks.AddRange(batch);
-                            RebuildKnownIndex();
-                            ApplyFilter();
-                            SaveLibraryNow();
-                            SetStatus(string.Format("已切换到新的曲库文件（{0} 首）", batch.Count));
-                        });
-                        return;
-                    }
-                    catch { Thread.Sleep(200); }
-                }
-                restorePending = false;
-            });
-            th.IsBackground = true;
-            th.Start();
-        }
-
-        void ApplyRestored(List<Track> batch)
-        {
-            try
-            {
-                if (batch.Count > 0)
-                {
-                    allTracks.AddRange(batch);
-                    RebuildKnownIndex();
-                    // 按当前歌单与搜索条件生成视图，避免恢复后与侧边栏状态不一致
-                    ApplyFilter();
-
-                    Track cur = null;
-                    for (int i = 0; i < view.Count; i++)
-                    {
-                        if (string.Equals(view[i].Path, settings.LastTrack, StringComparison.OrdinalIgnoreCase)) { cur = view[i]; break; }
-                    }
-                    playingTrack = cur;
-                    SyncPlaylist();
-                    SetVirtualSize(view.Count);
-                    list.SortColumnIndex = sortColumn <= 0 ? -1 : sortColumn;
-                    list.SortAscending = sortAsc;
-                    statsDirty = true;
-                    list.Invalidate();
-                    UpdateStatus();
-                    UpdateEmptyState();
-                    SetStatus(string.Format("已恢复上次的播放列表（{0} 首）", view.Count));
-                    if (cur != null) UpdateNowPlayingUI(cur);
-                }
-                if (allTracks.Count == 0 && settings.ScanOnStart && settings.Folders.Count > 0) StartScan();
-            }
-            catch { }
-        }
 
         void ShowFromTray()
         {
@@ -2674,7 +2238,6 @@ namespace MusicPlayer
         public void QuitForUpdate()
         {
             allowClose = true;
-            try { if (engine != null) engine.Stop(); } catch { }
             Close();
         }
 

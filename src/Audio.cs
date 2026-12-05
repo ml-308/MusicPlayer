@@ -333,6 +333,8 @@ namespace MusicPlayer
         bool endRaised;
         bool fallbackTried;
         string pendingFailMsg = "";
+        long pendingStartMs;
+        bool pendingAutoStart;
         PlayState lastState = PlayState.Stopped;
         int volume;
 
@@ -398,6 +400,8 @@ namespace MusicPlayer
             endRaised = false;
             fallbackTried = false;
             pendingFailMsg = "";
+            pendingStartMs = startMs;
+            pendingAutoStart = autoStart;
 
             string[] order = Order();
             for (int i = 0; i < order.Length; i++)
@@ -437,7 +441,7 @@ namespace MusicPlayer
                     active = b;
                     usedBackend = b.Name;
                     ApplyVolume();
-                    if (!autoStart) { }
+                    if (!autoStart) b.Pause();
                     return true;
                 }
                 active = b;
@@ -479,6 +483,7 @@ namespace MusicPlayer
 
         public void Stop()
         {
+            pendingStartMs = 0;
             if (active == null) return;
             active.Stop();
             endRaised = true;
@@ -489,6 +494,7 @@ namespace MusicPlayer
         {
             if (active != null) active.Unload();
             currentPath = "";
+            pendingStartMs = 0;
             RaiseState();
         }
 
@@ -510,10 +516,15 @@ namespace MusicPlayer
                         fallbackTried = true;
                         // 回退到 MCI
                         IAudioBackend b = MakeMci();
-                        if (TryUse(b, currentPath, 0, true)) return;
+                        if (TryUse(b, currentPath, pendingStartMs, pendingAutoStart)) return;
                     }
                     TrackFailed("无法播放：" + Path.GetFileName(currentPath) + " - " + msg);
                     return;
+                }
+                if (pendingStartMs > 0 && w.DurationMs > 0)
+                {
+                    w.PositionMs = pendingStartMs < w.DurationMs ? pendingStartMs : 0;
+                    pendingStartMs = 0;
                 }
             }
 

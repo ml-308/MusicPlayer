@@ -21,17 +21,35 @@ namespace MusicPlayer
             ToolStripItem export = libraryMenu.Items.Add("导出当前列表…", null, delegate { ExportPlaylist(); });
             ToolStripItem shuffle = libraryMenu.Items.Add("随机打乱列表顺序", null, delegate { ShuffleList(); });
             libraryMenu.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem details = new ToolStripMenuItem("显示格式、比特率、大小和路径");
+            ToolStripMenuItem details = new ToolStripMenuItem("显示详细列（艺术家、专辑等）");
             details.CheckOnClick = true;
-            details.CheckedChanged += delegate { showTrackDetails = details.Checked; FitColumns(); };
+            details.Checked = showTrackDetails;
+            details.CheckedChanged += delegate
+            {
+                showTrackDetails = settings.ShowTrackDetails = details.Checked;
+                FitColumns();
+            };
             libraryMenu.Items.Add(details);
+            ToolStripMenuItem sort = new ToolStripMenuItem("排序方式");
+            sort.DropDown.BackColor = T.Panel;
+            sort.DropDown.ForeColor = T.Text;
+            sort.DropDown.Font = T.BaseFont;
+            ToolStripMenuItem byArtist = new ToolStripMenuItem(Library.Columns[2], null, delegate { SortBy(2); });
+            ToolStripMenuItem byAlbum = new ToolStripMenuItem(Library.Columns[3], null, delegate { SortBy(3); });
+            sort.DropDownItems.AddRange(new ToolStripItem[] { byArtist, byAlbum });
+            libraryMenu.Items.Add(sort);
             libraryMenu.Items.Add(new ToolStripSeparator());
             ToolStripItem remove = libraryMenu.Items.Add("移除选中歌曲 (Delete)", null, delegate { RemoveSelected(); });
             ToolStripItem clear = libraryMenu.Items.Add("清空全部歌曲…", null, delegate { ClearList(); });
             libraryMenu.Opening += delegate
             {
                 rescan.Enabled = !scanning && settings.Folders.Count > 0;
-                export.Enabled = shuffle.Enabled = view.Count > 0;
+                export.Enabled = shuffle.Enabled = sort.Enabled = view.Count > 0;
+                byArtist.Checked = sortColumn == 2;
+                byAlbum.Checked = sortColumn == 3;
+                string direction = sortAsc ? " ↑" : " ↓";
+                byArtist.Text = Library.Columns[2] + (byArtist.Checked ? direction : "");
+                byAlbum.Text = Library.Columns[3] + (byAlbum.Checked ? direction : "");
                 remove.Enabled = list.SelectedIndices.Count > 0;
                 clear.Enabled = !scanning && activePaths == null && allTracks.Count > 0;
             };
@@ -101,10 +119,15 @@ namespace MusicPlayer
             emptyPanel.BringToFront();
             bool searching = txtSearch.Text.Trim().Length > 0;
             bool inPlaylist = activePaths != null;
-            if (scanning)
+            if (restorePending)
             {
-                lblEmptyTitle.Text = "正在扫描音乐…";
-                lblEmptyDetail.Text = "找到的歌曲会陆续显示在曲库里。";
+                lblEmptyTitle.Text = "正在读取曲库…";
+                lblEmptyDetail.Text = "正在恢复歌曲与歌单。";
+            }
+            else if (scanning)
+            {
+                lblEmptyTitle.Text = "正在处理音乐…";
+                lblEmptyDetail.Text = "正在读取文件并检查重复项。";
             }
             else if (searching)
             {
@@ -124,8 +147,9 @@ namespace MusicPlayer
                 lblEmptyDetail.Text = "选择音乐文件夹，或将歌曲直接拖到这里。";
                 btnEmptyPrimary.Text = "添加文件夹";
             }
-            btnEmptyPrimary.Visible = !scanning;
-            btnEmptySecondary.Visible = !scanning && !searching && !inPlaylist;
+            bool busy = scanning || restorePending;
+            btnEmptyPrimary.Visible = !busy;
+            btnEmptySecondary.Visible = !busy && !searching && !inPlaylist;
             LayoutEmptyState();
         }
 
@@ -173,18 +197,31 @@ namespace MusicPlayer
             if (list == null || list.Columns.Count < Library.Columns.Length) return;
             int avail = list.ClientSize.Width;
             if (avail <= 0) return;
-            int[] widths = { S(60), S(182), S(112), S(112), S(72), S(66), S(84), S(84), S(260) };
-            int visible = showTrackDetails ? widths.Length : 5;
-            int baseline = 0;
-            for (int i = 0; i < visible; i++) baseline += widths[i];
-            int extra = Math.Max(0, avail - baseline);
-            widths[1] += extra / 2;
-            widths[2] += extra / 4;
-            widths[showTrackDetails ? 8 : 3] += extra - extra / 2 - extra / 4;
+            // 保留原生列索引，让表头、虚拟行及已保存的排序方式使用同一套映射。
+            int[] widths;
+            if (showTrackDetails)
+            {
+                widths = new int[] { S(52), S(200), S(116), S(116), S(88), S(70), S(80), S(84), S(248) };
+                int baseline = 0;
+                foreach (int width in widths) baseline += width;
+                int extra = Math.Max(0, avail - baseline);
+                widths[1] += extra / 2;
+                widths[8] += extra - extra / 2;
+            }
+            else
+            {
+                int index = S(52), duration = S(88);
+                widths = new int[] { index, Math.Max(0, avail - index - duration), 0, 0, duration, 0, 0, 0, 0 };
+            }
             for (int i = 0; i < widths.Length; i++)
             {
-                int width = i < visible ? widths[i] : 0;
-                if (list.Columns[i].Width != width) list.Columns[i].Width = width;
+                if (list.Columns[i].Width != widths[i]) list.Columns[i].Width = widths[i];
+            }
+            // 折叠详细列后，原生控件可能移除滚动条并扩大客户区。
+            if (!showTrackDetails && list.ClientSize.Width != avail)
+            {
+                int songWidth = Math.Max(0, list.ClientSize.Width - widths[0] - widths[4]);
+                if (list.Columns[1].Width != songWidth) list.Columns[1].Width = songWidth;
             }
             list.SortColumnIndex = sortColumn <= 0 ? -1 : sortColumn;
             list.SortAscending = sortAsc;

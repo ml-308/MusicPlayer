@@ -73,7 +73,7 @@ namespace UpdateKit
                 if (quietWhenUpToDate && string.Equals(info.Latest, UpdateCheck.SkippedVersion(), StringComparison.Ordinal))
                     return;
 
-                using (UpdateDialog dlg = new UpdateDialog(info))
+                using (UpdateDialog dlg = new UpdateDialog(info, MainOwner(owner)))
                 {
                     dlg.ShowDialog(owner);
                     if (dlg.UpdateApplied) QuitOwner(owner);
@@ -83,11 +83,23 @@ namespace UpdateKit
         }
 
         // 更新成功后退出程序（跳过「关闭时最小化到托盘」），由更新脚本重启新版本
+        static MusicPlayer.MainForm MainOwner(IWin32Window owner)
+        {
+            Form form = owner as Form;
+            while (form != null)
+            {
+                MusicPlayer.MainForm main = form as MusicPlayer.MainForm;
+                if (main != null) return main;
+                form = form.Owner;
+            }
+            return null;
+        }
+
         static void QuitOwner(IWin32Window owner)
         {
             try
             {
-                MusicPlayer.MainForm mf = owner as MusicPlayer.MainForm;
+                MusicPlayer.MainForm mf = MainOwner(owner);
                 if (mf != null) { mf.QuitForUpdate(); return; }
             }
             catch (Exception) { }
@@ -99,6 +111,7 @@ namespace UpdateKit
     internal sealed class UpdateDialog : Form
     {
         readonly UpdateInfo _info;
+        readonly MusicPlayer.MainForm _owner;
         readonly TextBox _notes;
         readonly Button _download;
         readonly Button _later;
@@ -112,9 +125,10 @@ namespace UpdateKit
         static readonly Color Muted = Color.FromArgb(120, 122, 130);
         static readonly Color Accent = Color.FromArgb(10, 132, 255);
 
-        public UpdateDialog(UpdateInfo info)
+        public UpdateDialog(UpdateInfo info, MusicPlayer.MainForm owner)
         {
             _info = info;
+            _owner = owner;
 
             Text = UpdateCheck.AppName + " - 发现新版本";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -279,7 +293,7 @@ namespace UpdateKit
             _progress.Value = 100;
             _status.Text = "下载完成，正在重启程序以完成更新…";
             string err;
-            if (!UpdateCheck.ApplyExeUpdate(file, out err))
+            if ((_owner != null && !_owner.PrepareForUpdate(out err)) || !UpdateCheck.ApplyExeUpdate(file, out err))
             {
                 _status.Text = "更新失败：" + err + "（可打开 Release 页面手动下载）";
                 _progress.Visible = false;

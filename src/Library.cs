@@ -26,6 +26,7 @@ namespace MusicPlayer
         public string Ext = "";
         public bool TagsLoaded;
         public bool TagsFailed;
+        public bool IsOffline;
         public string Lyrics = "";
         public string Hash = "";      // 文件 SHA256，用于判断内容是否变化
         public long MTime;            // 文件修改时间（Unix 秒）
@@ -238,9 +239,11 @@ namespace MusicPlayer
         {
             List<string> res = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string f in folders)
+            foreach (string folder in folders)
             {
                 if (cancelled != null && cancelled()) break;
+                string f = TrackImport.PathKey(folder);
+                if (f.Length == 0) continue;
                 if (Directory.Exists(f)) Walk(f, s, res, seen, cancelled, progress);
                 else if (File.Exists(f))
                 {

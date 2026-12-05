@@ -23,7 +23,8 @@ namespace MusicPlayer
             if (o == null) { sb.Append("null"); return; }
             if (o is string) { EncStr(sb, (string)o); return; }
             if (o is bool) { sb.Append(((bool)o) ? "true" : "false"); return; }
-            if (o is int || o is long) { sb.Append(Convert.ToString(o, CultureInfo.InvariantCulture)); return; }
+            if (o is int || o is long || o is decimal || o is JsonReader.LargeNumber)
+            { sb.Append(Convert.ToString(o, CultureInfo.InvariantCulture)); return; }
             if (o is double) { sb.Append(((double)o).ToString("0.###", CultureInfo.InvariantCulture)); return; }
             if (o is System.Collections.IDictionary)
             {
@@ -73,7 +74,7 @@ namespace MusicPlayer
                     case '\r': sb.Append("\\r"); break;
                     case '\t': sb.Append("\\t"); break;
                     default:
-                        if (c < ' ') sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        if (c < ' ' || char.IsSurrogate(c)) sb.Append("\\u").Append(((int)c).ToString("x4"));
                         else sb.Append(c);
                         break;
                 }
@@ -83,99 +84,7 @@ namespace MusicPlayer
 
         public static object Decode(string text)
         {
-            if (text == null) return null;
-            int i = 0;
-            object v = Value(text, ref i);
-            return v;
-        }
-
-        static void Skip(string s, ref int i)
-        {
-            while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
-        }
-
-        static object Value(string s, ref int i)
-        {
-            Skip(s, ref i);
-            if (i >= s.Length) return null;
-            char c = s[i];
-            if (c == '{') { i++; return Obj(s, ref i); }
-            if (c == '[') { i++; return Arr(s, ref i); }
-            if (c == '"') { i++; return Str(s, ref i); }
-            if (string.Compare(s, i, "true", 0, 4, true) == 0) { i += 4; return true; }
-            if (string.Compare(s, i, "false", 0, 5, true) == 0) { i += 5; return false; }
-            if (string.Compare(s, i, "null", 0, 4, true) == 0) { i += 4; return null; }
-            int st = i;
-            while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E')) i++;
-            string num = s.Substring(st, i - st);
-            double d;
-            if (double.TryParse(num, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return d;
-            return null;
-        }
-
-        static Dictionary<string, object> Obj(string s, ref int i)
-        {
-            Dictionary<string, object> d = new Dictionary<string, object>();
-            Skip(s, ref i);
-            while (i < s.Length && s[i] != '}')
-            {
-                Skip(s, ref i);
-                if (s[i] == '}') break;
-                if (s[i] != '"') { i++; continue; }
-                i++;
-                string key = Str(s, ref i);
-                Skip(s, ref i);
-                if (i < s.Length && s[i] == ':') i++;
-                object v = Value(s, ref i);
-                d[key] = v;
-                Skip(s, ref i);
-                if (i < s.Length && s[i] == ',') i++;
-            }
-            if (i < s.Length) i++;
-            return d;
-        }
-
-        static List<object> Arr(string s, ref int i)
-        {
-            List<object> list = new List<object>();
-            Skip(s, ref i);
-            while (i < s.Length && s[i] != ']')
-            {
-                list.Add(Value(s, ref i));
-                Skip(s, ref i);
-                if (i < s.Length && s[i] == ',') i++;
-                Skip(s, ref i);
-            }
-            if (i < s.Length) i++;
-            return list;
-        }
-
-        static string Str(string s, ref int i)
-        {
-            StringBuilder sb = new StringBuilder();
-            while (i < s.Length)
-            {
-                char c = s[i++];
-                if (c == '"') break;
-                if (c == '\\' && i < s.Length)
-                {
-                    char e = s[i++];
-                    switch (e)
-                    {
-                        case 'n': sb.Append('\n'); break;
-                        case 'r': sb.Append('\r'); break;
-                        case 't': sb.Append('\t'); break;
-                        case 'b': sb.Append('\b'); break;
-                        case 'f': sb.Append('\f'); break;
-                        case 'u':
-                            if (i + 4 <= s.Length) { sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16)); i += 4; }
-                            break;
-                        default: sb.Append(e); break;
-                    }
-                }
-                else sb.Append(c);
-            }
-            return sb.ToString();
+            return text == null ? null : new JsonReader(text).Read();
         }
 
         // ---------- 便捷读取 ----------
@@ -188,23 +97,20 @@ namespace MusicPlayer
         }
         public static int GetInt(Dictionary<string, object> d, string key, int def)
         {
-            if (d == null || !d.ContainsKey(key)) return def;
-            object v = d[key];
-            if (v == null) return def;
-            double dd;
-            if (v is double) dd = (double)v;
-            else if (!double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out dd)) return def;
-            return (int)Math.Round(dd);
+            long value = GetLong(d, key, def);
+            return value < int.MinValue || value > int.MaxValue ? def : (int)value;
         }
         public static long GetLong(Dictionary<string, object> d, string key, long def)
         {
-            if (d == null || !d.ContainsKey(key)) return def;
-            object v = d[key];
-            if (v == null) return def;
-            double dd;
-            if (v is double) dd = (double)v;
-            else if (!double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out dd)) return def;
-            return (long)Math.Round(dd);
+            object value;
+            if (d == null || !d.TryGetValue(key, out value) || value == null) return def;
+            if (value is long) return (long)value;
+            decimal number;
+            if (value is decimal) number = (decimal)value;
+            else if (!decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out number)) return def;
+            number = Math.Round(number);
+            return number < long.MinValue || number > long.MaxValue ? def : (long)number;
         }
         public static bool GetBool(Dictionary<string, object> d, string key, bool def)
         {
@@ -217,6 +123,13 @@ namespace MusicPlayer
             double dd;
             if (double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), out dd)) return dd != 0;
             return def;
+        }
+        internal static bool IsStringArray(object value)
+        {
+            var list = value as List<object>;
+            if (list == null) return false;
+            foreach (object item in list) if (!(item is string)) return false;
+            return true;
         }
         public static List<string> GetStrList(Dictionary<string, object> d, string key)
         {
@@ -281,6 +194,8 @@ namespace MusicPlayer
     public class Settings
     {
         public List<PlaylistDef> Playlists = new List<PlaylistDef>();
+        List<object> legacyPlaylists = new List<object>();
+        public int DataVersion = 0;
         public string ActivePlaylist = "";         // 空 = 全部歌曲
         public bool CheckUpdateOnStart = true;     // 启动后自动检查新版本
         public string PlaylistFile = "";           // 空 = 默认位置（不放在程序目录里）
@@ -296,6 +211,7 @@ namespace MusicPlayer
         public bool RememberState = true;
         public bool UseCache = true;
         public bool ShowCover = true;
+        public bool ShowTrackDetails = false;
         public string Theme = "dark";              // dark / light
         public string Engine = "auto";             // auto / winrt / mci
         public bool MinimizeTray = false;          // 关闭窗口时最小化到托盘
@@ -331,93 +247,108 @@ namespace MusicPlayer
 
         public static Settings Load(string file)
         {
+            Settings settings;
+            return TryLoad(file, out settings) ? settings : new Settings();
+        }
+
+        public static bool TryLoad(string file, out Settings settings)
+        {
+            return DataFiles.TryLoad(file, ReadDocument, out settings);
+        }
+
+        static bool ReadDocument(object document, out Settings settings)
+        {
+            settings = null;
+            Dictionary<string, object> d = Json.AsObj(document);
+            if (d == null || !SettingsFieldsAreValid(d)) return false;
+            object embedded;
+            List<PlaylistDef> playlists = new List<PlaylistDef>();
+            if (d.TryGetValue("playlists", out embedded) && embedded != null &&
+                !PlaylistStore.ReadPlaylists(embedded as List<object>, out playlists)) return false;
+
             Settings s = new Settings();
-            try
-            {
-                if (!File.Exists(file)) return s;
-                Dictionary<string, object> d = Json.AsObj(Json.Decode(File.ReadAllText(file, Encoding.UTF8)));
-                if (d == null) return s;
-                s.Folders = Json.GetStrList(d, "folders");
-                s.ExcludeDirs = Json.GetStrList(d, "exclude");
-                List<string> ex = Json.GetStrList(d, "extensions");
-                if (ex.Count > 0) s.Extensions = ex;
-                s.Volume = Clamp(Json.GetInt(d, "volume", s.Volume), 0, 100);
-                s.PlayMode = Json.GetStr(d, "playMode", s.PlayMode);
-                s.Recursive = Json.GetBool(d, "recursive", s.Recursive);
-                s.ScanOnStart = Json.GetBool(d, "scanOnStart", s.ScanOnStart);
-                s.RememberState = Json.GetBool(d, "rememberState", s.RememberState);
-                s.UseCache = Json.GetBool(d, "useCache", s.UseCache);
-                s.ShowCover = Json.GetBool(d, "showCover", s.ShowCover);
-                s.Theme = Json.GetStr(d, "theme", s.Theme);
-                s.Engine = Json.GetStr(d, "engine", s.Engine);
-                s.MinimizeToTrayInstead = Json.GetBool(d, "minimizeTray", s.MinimizeToTrayInstead);
-                s.SeekStep = Clamp(Json.GetInt(d, "seekStep", s.SeekStep), 1, 60);
-                s.HistoryLength = Clamp(Json.GetInt(d, "history", s.HistoryLength), 2, 500);
-                s.StopAfterCurrent = Json.GetBool(d, "stopAfterCurrent", false);
-                s.SleepTimerMinutes = Json.GetInt(d, "sleepTimer", 0);
-                s.SortColumn = Json.GetInt(d, "sortColumn", 0);
-                s.SortAsc = Json.GetBool(d, "sortAsc", true);
-                s.LyricsEnabled = Json.GetBool(d, "lyrics", s.LyricsEnabled);
-                s.LyricsFontSize = Clamp(Json.GetInt(d, "lyricsSize", s.LyricsFontSize), 14, 64);
-                s.LyricsOpacity = Clamp(Json.GetInt(d, "lyricsOpacity", s.LyricsOpacity), 25, 100);
-                s.LyricsLocked = Json.GetBool(d, "lyricsLocked", s.LyricsLocked);
-                s.LyricsX = Json.GetInt(d, "lyricsX", -1);
-                s.LyricsY = Json.GetInt(d, "lyricsY", -1);
-                s.LyricsW = Json.GetInt(d, "lyricsW", 0);
-                s.LyricsH = Json.GetInt(d, "lyricsH", 0);
-                s.WindowX = Json.GetInt(d, "winX", -1);
-                s.WindowY = Json.GetInt(d, "winY", -1);
-                s.WindowW = Json.GetInt(d, "winW", 1080);
-                s.WindowH = Json.GetInt(d, "winH", 680);
-                s.MiniAuto = Json.GetBool(d, "miniAuto", s.MiniAuto);
-                s.MiniIdleSeconds = Clamp(Json.GetInt(d, "miniIdle", s.MiniIdleSeconds), 3, 3600);
-                s.MiniCorner = Json.GetBool(d, "miniCorner", s.MiniCorner);
-                s.MiniX = Json.GetInt(d, "miniX", -1);
-                s.MiniY = Json.GetInt(d, "miniY", -1);
-                s.LastTrack = Json.GetStr(d, "lastTrack", "");
-                s.LastPositionMs = Json.GetLong(d, "lastPos", 0);
-                s.LastPlaylist = Json.GetStrList(d, "lastPlaylist");
-                s.Playlists = LoadPlaylists(d);
-                s.ActivePlaylist = Json.GetStr(d, "activePlaylist", "");
-                s.CheckUpdateOnStart = Json.GetBool(d, "checkUpdate", true);
-                s.PlaylistFile = Json.GetStr(d, "playlistFile", "");
-                s.LibraryFile = Json.GetStr(d, "libraryFile", "");
-                s.LyricsDirs = Json.GetStrList(d, "lyricsDirs");
-            }
-            catch { }
-            return s;
+            s.Folders = Json.GetStrList(d, "folders");
+            s.ExcludeDirs = Json.GetStrList(d, "exclude");
+            List<string> ex = Json.GetStrList(d, "extensions");
+            if (ex.Count > 0) s.Extensions = ex;
+            s.Volume = Clamp(Json.GetInt(d, "volume", s.Volume), 0, 100);
+            s.PlayMode = Json.GetStr(d, "playMode", s.PlayMode);
+            s.Recursive = Json.GetBool(d, "recursive", s.Recursive);
+            s.ScanOnStart = Json.GetBool(d, "scanOnStart", s.ScanOnStart);
+            s.RememberState = Json.GetBool(d, "rememberState", s.RememberState);
+            s.UseCache = Json.GetBool(d, "useCache", s.UseCache);
+            s.ShowCover = Json.GetBool(d, "showCover", s.ShowCover);
+            s.ShowTrackDetails = Json.GetBool(d, "showTrackDetails", s.ShowTrackDetails);
+            s.Theme = Json.GetStr(d, "theme", s.Theme);
+            s.Engine = Json.GetStr(d, "engine", s.Engine);
+            s.MinimizeToTrayInstead = Json.GetBool(d, "minimizeTray", s.MinimizeToTrayInstead);
+            s.SeekStep = Clamp(Json.GetInt(d, "seekStep", s.SeekStep), 1, 60);
+            s.HistoryLength = Clamp(Json.GetInt(d, "history", s.HistoryLength), 2, 500);
+            s.StopAfterCurrent = Json.GetBool(d, "stopAfterCurrent", false);
+            s.SleepTimerMinutes = Json.GetInt(d, "sleepTimer", 0);
+            s.SortColumn = Json.GetInt(d, "sortColumn", 0);
+            s.SortAsc = Json.GetBool(d, "sortAsc", true);
+            s.LyricsEnabled = Json.GetBool(d, "lyrics", s.LyricsEnabled);
+            s.LyricsFontSize = Clamp(Json.GetInt(d, "lyricsSize", s.LyricsFontSize), 14, 64);
+            s.LyricsOpacity = Clamp(Json.GetInt(d, "lyricsOpacity", s.LyricsOpacity), 25, 100);
+            s.LyricsLocked = Json.GetBool(d, "lyricsLocked", s.LyricsLocked);
+            s.LyricsX = Json.GetInt(d, "lyricsX", -1);
+            s.LyricsY = Json.GetInt(d, "lyricsY", -1);
+            s.LyricsW = Json.GetInt(d, "lyricsW", 0);
+            s.LyricsH = Json.GetInt(d, "lyricsH", 0);
+            s.WindowX = Json.GetInt(d, "winX", -1);
+            s.WindowY = Json.GetInt(d, "winY", -1);
+            s.WindowW = Json.GetInt(d, "winW", 1080);
+            s.WindowH = Json.GetInt(d, "winH", 680);
+            s.MiniAuto = Json.GetBool(d, "miniAuto", s.MiniAuto);
+            s.MiniIdleSeconds = Clamp(Json.GetInt(d, "miniIdle", s.MiniIdleSeconds), 3, 3600);
+            s.MiniCorner = Json.GetBool(d, "miniCorner", s.MiniCorner);
+            s.MiniX = Json.GetInt(d, "miniX", -1);
+            s.MiniY = Json.GetInt(d, "miniY", -1);
+            s.LastTrack = Json.GetStr(d, "lastTrack", "");
+            s.LastPositionMs = Json.GetLong(d, "lastPos", 0);
+            s.LastPlaylist = Json.GetStrList(d, "lastPlaylist");
+            s.Playlists = playlists;
+            if (embedded != null) s.legacyPlaylists = (List<object>)embedded;
+            s.DataVersion = Json.GetInt(d, "dataVersion", 0);
+            s.ActivePlaylist = Json.GetStr(d, "activePlaylist", "");
+            s.CheckUpdateOnStart = Json.GetBool(d, "checkUpdate", true);
+            s.PlaylistFile = Json.GetStr(d, "playlistFile", "");
+            s.LibraryFile = Json.GetStr(d, "libraryFile", "");
+            s.LyricsDirs = Json.GetStrList(d, "lyricsDirs");
+            settings = s;
+            return true;
         }
 
-        static List<PlaylistDef> LoadPlaylists(Dictionary<string, object> d)
+        static bool SettingsFieldsAreValid(Dictionary<string, object> fields)
         {
-            List<PlaylistDef> res = new List<PlaylistDef>();
-            if (d == null || !d.ContainsKey("playlists")) return res;
-            List<object> arr = d["playlists"] as List<object>;
-            if (arr == null) return res;
-            foreach (object o in arr)
+            foreach (KeyValuePair<string, object> field in fields)
             {
-                Dictionary<string, object> od = Json.AsObj(o);
-                if (od == null) continue;
-                PlaylistDef p = new PlaylistDef();
-                p.Name = Json.GetStr(od, "name", "");
-                p.Paths = Json.GetStrList(od, "tracks");
-                if (p.Name.Length > 0) res.Add(p);
+                if (field.Value == null) continue;
+                switch (field.Key)
+                {
+                    case "folders": case "exclude": case "extensions": case "lastPlaylist": case "lyricsDirs":
+                        if (!Json.IsStringArray(field.Value)) return false;
+                        break;
+                    case "volume": case "playMode": case "recursive": case "scanOnStart": case "rememberState":
+                    case "useCache": case "showCover": case "showTrackDetails": case "theme": case "engine":
+                    case "minimizeTray": case "seekStep": case "history": case "stopAfterCurrent": case "sleepTimer":
+                    case "sortColumn": case "sortAsc": case "lyrics": case "lyricsSize": case "lyricsOpacity":
+                    case "lyricsLocked": case "lyricsX": case "lyricsY": case "lyricsW": case "lyricsH":
+                    case "winX": case "winY": case "winW": case "winH": case "miniAuto": case "miniIdle":
+                    case "miniCorner": case "miniX": case "miniY": case "lastTrack": case "lastPos":
+                    case "dataVersion": case "activePlaylist": case "checkUpdate": case "playlistFile": case "libraryFile":
+                        if (field.Value is List<object> || field.Value is Dictionary<string, object>) return false;
+                        break;
+                }
             }
-            return res;
+            return true;
         }
 
-        static List<object> PlaylistsToJson(List<PlaylistDef> list)
+        // The standalone playlist store is authoritative only after it loads or saves successfully.
+        public void ClearLegacyPlaylists()
         {
-            List<object> arr = new List<object>();
-            if (list == null) return arr;
-            foreach (PlaylistDef p in list)
-            {
-                Dictionary<string, object> d = new Dictionary<string, object>();
-                d["name"] = p.Name;
-                d["tracks"] = p.Paths;
-                arr.Add(d);
-            }
-            return arr;
+            legacyPlaylists.Clear();
         }
 
         public PlaylistDef FindPlaylist(string name)
@@ -460,11 +391,12 @@ namespace MusicPlayer
             return LibraryStore.DefaultPath;
         }
 
-        public void Save(string file)
+        public bool Save(string file)
         {
             try
             {
                 Dictionary<string, object> d = new Dictionary<string, object>();
+                d["dataVersion"] = DataVersion;
                 d["folders"] = Folders;
                 d["exclude"] = ExcludeDirs;
                 d["extensions"] = Extensions;
@@ -475,6 +407,7 @@ namespace MusicPlayer
                 d["rememberState"] = RememberState;
                 d["useCache"] = UseCache;
                 d["showCover"] = ShowCover;
+                d["showTrackDetails"] = ShowTrackDetails;
                 d["theme"] = Theme;
                 d["engine"] = Engine;
                 d["minimizeTray"] = MinimizeToTrayInstead;
@@ -504,18 +437,16 @@ namespace MusicPlayer
                 d["lastTrack"] = LastTrack;
                 d["lastPos"] = LastPositionMs;
                 d["lastPlaylist"] = LastPlaylist;
-                // 歌单内容单独存到 PlaylistFile，这里只保留占位数组以兼容旧版本
-                d["playlists"] = new List<object>();
+                // 保留尚未迁移到独立文件的旧歌单。
+                d["playlists"] = legacyPlaylists;
                 d["activePlaylist"] = ActivePlaylist;
                 d["checkUpdate"] = CheckUpdateOnStart;
                 d["playlistFile"] = PlaylistFile;
                 d["libraryFile"] = LibraryFile;
                 d["lyricsDirs"] = LyricsDirs;
-                string dir = Path.GetDirectoryName(file);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(file, Json.Encode(d), new UTF8Encoding(true));
+                return DataFiles.Save<Settings>(file, Json.Encode(d), ReadDocument);
             }
-            catch { }
+            catch { return false; }
         }
 
         public static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -542,48 +473,65 @@ namespace MusicPlayer
 
         public static List<PlaylistDef> Load(string file)
         {
-            List<PlaylistDef> res = new List<PlaylistDef>();
-            try
+            List<PlaylistDef> entries;
+            TryLoad(file, out entries);
+            return entries;
+        }
+
+        public static bool TryLoad(string file, out List<PlaylistDef> entries)
+        {
+            if (DataFiles.TryLoad(file, ReadDocument, out entries)) return true;
+            entries = new List<PlaylistDef>();
+            return false;
+        }
+
+        public static bool Exists(string file) { return DataFiles.Exists(file); }
+
+        static bool ReadDocument(object document, out List<PlaylistDef> entries)
+        {
+            var root = Json.AsObj(document);
+            object value;
+            if (root != null) document = root.TryGetValue("playlists", out value) ? value : null;
+            return ReadPlaylists(document as List<object>, out entries);
+        }
+
+        internal static bool ReadPlaylists(List<object> records, out List<PlaylistDef> entries)
+        {
+            entries = null;
+            if (records == null) return false;
+            var result = new List<PlaylistDef>(records.Count);
+            foreach (object record in records)
             {
-                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return res;
-                Dictionary<string, object> root = Json.AsObj(Json.Decode(File.ReadAllText(file, Encoding.UTF8)));
-                if (root == null) return res;
-                List<object> arr = null;
-                if (root.ContainsKey("playlists")) arr = root["playlists"] as List<object>;
-                if (arr == null)
+                Dictionary<string, object> fields = Json.AsObj(record);
+                object name, tracks, hashes;
+                if (fields == null || !fields.TryGetValue("name", out name) || string.IsNullOrEmpty(name as string))
+                    return false;
+                if (fields.TryGetValue("tracks", out tracks) && tracks != null && !Json.IsStringArray(tracks)) return false;
+                if (fields.TryGetValue("hashes", out hashes) && hashes != null)
                 {
-                    // 兼容根节点就是数组的写法
-                    arr = Json.Decode(File.ReadAllText(file, Encoding.UTF8)) as List<object>;
+                    var hashMap = Json.AsObj(hashes);
+                    if (hashMap == null) return false;
+                    foreach (object hash in hashMap.Values) if (hash != null && !(hash is string)) return false;
                 }
-                if (arr == null) return res;
-                foreach (object o in arr)
-                {
-                    Dictionary<string, object> od = Json.AsObj(o);
-                    if (od == null) continue;
-                    PlaylistDef p = new PlaylistDef();
-                    p.Name = Json.GetStr(od, "name", "");
-                    p.Paths = Json.GetStrList(od, "tracks");
-                    p.Hashes = Json.GetStrMap(od, "hashes");
-                    if (p.Name.Length > 0) res.Add(p);
-                }
+                var playlist = new PlaylistDef((string)name);
+                playlist.Paths = Json.GetStrList(fields, "tracks");
+                playlist.Hashes = Json.GetStrMap(fields, "hashes");
+                result.Add(playlist);
             }
-            catch { }
-            return res;
+            entries = result;
+            return true;
         }
 
         public static bool Save(string file, List<PlaylistDef> list)
         {
             try
             {
-                if (string.IsNullOrEmpty(file)) return false;
-                string dir = Path.GetDirectoryName(file);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-
                 List<object> arr = new List<object>();
                 if (list != null)
                 {
                     foreach (PlaylistDef p in list)
                     {
+                        if (p == null || string.IsNullOrEmpty(p.Name) || p.Paths == null) return false;
                         Dictionary<string, object> d = new Dictionary<string, object>();
                         d["name"] = p.Name;
                         d["tracks"] = p.Paths;
@@ -592,6 +540,7 @@ namespace MusicPlayer
                         for (int i = 0; i < p.Paths.Count; i++)
                         {
                             string path = p.Paths[i];
+                            if (path == null) return false;
                             string h = p.HashOf(path);
                             if (!string.IsNullOrEmpty(h)) hs[path] = h;
                         }
@@ -602,8 +551,7 @@ namespace MusicPlayer
                 Dictionary<string, object> root = new Dictionary<string, object>();
                 root["version"] = 2;
                 root["playlists"] = arr;
-                File.WriteAllText(file, Json.Encode(root), new UTF8Encoding(true));
-                return true;
+                return DataFiles.Save<List<PlaylistDef>>(file, Json.Encode(root), ReadDocument);
             }
             catch { return false; }
         }
@@ -620,66 +568,60 @@ namespace MusicPlayer
 
         public static List<LibraryEntry> Load(string file)
         {
-            List<LibraryEntry> res = new List<LibraryEntry>();
-            try
+            List<LibraryEntry> entries;
+            TryLoad(file, out entries);
+            return entries;
+        }
+
+        public static bool TryLoad(string file, out List<LibraryEntry> entries)
+        {
+            if (DataFiles.TryLoad(file, ReadDocument, out entries)) return true;
+            entries = new List<LibraryEntry>();
+            return false;
+        }
+
+        public static bool Exists(string file) { return DataFiles.Exists(file); }
+
+        static bool ReadDocument(object document, out List<LibraryEntry> entries)
+        {
+            entries = null;
+            var root = Json.AsObj(document);
+            object value;
+            if (root != null) document = root.TryGetValue("tracks", out value) ? value : null;
+            var tracks = document as List<object>;
+            if (tracks == null) return false;
+            var result = new List<LibraryEntry>(tracks.Count);
+            foreach (object item in tracks)
             {
-                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return res;
-                string text = File.ReadAllText(file, Encoding.UTF8);
-                object body = Json.Decode(text);
-                Dictionary<string, object> root = Json.AsObj(body);
-                if (root != null && root.ContainsKey("tracks"))
-                {
-                    List<object> arr = root["tracks"] as List<object>;
-                    if (arr != null)
-                    {
-                        foreach (object o in arr)
-                        {
-                            LibraryEntry e = ParseEntry(o);
-                            if (e != null && e.Path.Length > 0) res.Add(e);
-                        }
-                    }
-                }
-                else
-                {
-                    List<object> arr = body as List<object>;
-                    if (arr != null)
-                    {
-                        foreach (object o in arr)
-                        {
-                            LibraryEntry e = ParseEntry(o);
-                            if (e != null && e.Path.Length > 0) res.Add(e);
-                        }
-                    }
-                }
+                LibraryEntry entry = ParseEntry(item);
+                if (entry == null || entry.Path.Length == 0) return false;
+                result.Add(entry);
             }
-            catch { }
-            return res;
+            entries = result;
+            return true;
         }
 
         // 兼容旧的字符串数组与新的对象数组
-        static LibraryEntry ParseEntry(object o)
+        static LibraryEntry ParseEntry(object item)
         {
-            if (o == null) return null;
-            string plain = o as string;
+            string plain = item as string;
             if (plain != null) return new LibraryEntry(plain);
 
-            Dictionary<string, object> d = Json.AsObj(o);
-            if (d == null) return null;
-            LibraryEntry e = new LibraryEntry(Json.GetStr(d, "p", ""));
-            e.Hash = Json.GetStr(d, "sha256", "");
-            e.Size = Json.GetLong(d, "size", 0);
-            e.MTime = Json.GetLong(d, "mtime", 0);
-            return e;
+            var fields = Json.AsObj(item);
+            object path, hash;
+            if (fields == null || !fields.TryGetValue("p", out path) || !(path is string)) return null;
+            if (fields.TryGetValue("sha256", out hash) && hash != null && !(hash is string)) return null;
+            var entry = new LibraryEntry((string)path);
+            entry.Hash = hash as string ?? "";
+            entry.Size = Json.GetLong(fields, "size", 0);
+            entry.MTime = Json.GetLong(fields, "mtime", 0);
+            return entry;
         }
 
         public static bool Save(string file, List<LibraryEntry> tracks)
         {
             try
             {
-                if (string.IsNullOrEmpty(file)) return false;
-                string dir = Path.GetDirectoryName(file);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-
                 List<object> arr = new List<object>();
                 if (tracks != null)
                 {
@@ -700,8 +642,7 @@ namespace MusicPlayer
                 root["version"] = 2;
                 root["savedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 root["tracks"] = arr;
-                File.WriteAllText(file, Json.Encode(root), new UTF8Encoding(true));
-                return true;
+                return DataFiles.Save<List<LibraryEntry>>(file, Json.Encode(root), ReadDocument);
             }
             catch { return false; }
         }

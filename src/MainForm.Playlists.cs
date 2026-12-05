@@ -10,31 +10,47 @@ namespace MusicPlayer
     // ============ 歌单：数据操作与侧边栏导航（MainForm 分部类） ============
     public partial class MainForm
     {
-        // 歌单从独立文件读取（默认在 %LOCALAPPDATA%\LightMusicPlayer\playlists.json）
         void LoadPlaylistsFromStore()
         {
-            try
+            string file = settings.ResolvePlaylistFile();
+            List<PlaylistDef> list;
+            if (PlaylistStore.TryLoad(file, out list))
             {
-                string file = settings.ResolvePlaylistFile();
-                List<PlaylistDef> list = PlaylistStore.Load(file);
-                if (list.Count == 0 && settings.Playlists.Count > 0)
-                {
-                    // 旧版本把歌单写在 config.json 里，首次升级时迁移过去
-                    list = settings.Playlists;
-                    PlaylistStore.Save(file, list);
-                }
                 settings.Playlists = list;
+                settings.ClearLegacyPlaylists();
             }
-            catch { }
+            NormalizePlaylistPaths();
+            if (settings.Playlists.Count > 0 && !PlaylistStore.Exists(file)) SavePlaylists();
+        }
+
+        void NormalizePlaylistPaths()
+        {
+            foreach (PlaylistDef definition in settings.Playlists)
+            {
+                var paths = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string old in definition.Paths)
+                {
+                    string path = TrackImport.PathKey(old);
+                    if (path.Length == 0 || !seen.Add(path)) continue;
+                    paths.Add(path);
+                    string hash = definition.HashOf(old);
+                    if (hash.Length > 0) definition.SetHash(path, hash);
+                }
+                definition.Paths = paths;
+                definition.DropHashesExcept(paths);
+            }
         }
 
         bool SavePlaylists()
         {
-            try
+            if (!PlaylistStore.Save(settings.ResolvePlaylistFile(), settings.Playlists))
             {
-                return PlaylistStore.Save(settings.ResolvePlaylistFile(), settings.Playlists);
+                if (lblStatusLeft != null) SetStatus("歌单保存失败，请检查设置中的歌单文件位置。", TimeSpan.FromSeconds(10));
+                return false;
             }
-            catch { return false; }
+            settings.ClearLegacyPlaylists();
+            return true;
         }
 
         void ApplyLyricsDirs()
