@@ -19,6 +19,7 @@
 ;    #define FeatureAutostart          增加「开机自动启动」任务
 ;    #define FeatureFileAssoc          增加「在打开方式中注册」任务
 ;    #define FeatureSamples            增加「安装示例内容」任务
+;    #define FeatureMediaIdentity      登记媒体应用身份（AUMID），Windows 媒体浮层显示应用名
 ;    #define FeatureDirPage            强制显示安装位置页（默认就显示）
 ;
 ;  可选覆盖：
@@ -27,6 +28,7 @@
 ;    LicensePath    许可协议，相对 AppRoot（默认 LICENSE）
 ;    OutDir         产物目录（默认 ..\dist）
 ;    RunValue       开机自启注册表值名（默认 AppSlug）
+;    AppUserModelId 媒体应用身份 AUMID（默认 AppSlug）
 ;    LegacyUninstallKey  旧安装器留下的 HKCU 卸载项，安装后清理
 ;    LegacyRunValue      旧安装器留下的自启动值名，安装后清理
 ; ============================================================================
@@ -70,6 +72,9 @@
 #endif
 #ifndef RunValue
   #define RunValue AppSlug
+#endif
+#ifndef AppUserModelId
+  #define AppUserModelId AppSlug
 #endif
 ; 安装目录名：默认与 AppSlug 一致；沿用旧目录时（升级不换位置）单独覆盖
 #ifndef DirName
@@ -218,6 +223,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: fileassoc
+#endif
+#ifdef FeatureMediaIdentity
+; 登记媒体应用身份（AUMID）：Windows 媒体浮层 / 任务栏 / 读取 SMTC 的第三方软件据此显示应用名，
+; 否则会显示「未知应用」。只写 HKCU 下这一个键；uninsdeletekey 保证卸载时整键删除，不留残留。
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\{#AppExe}"
 #endif
 
 [Code]

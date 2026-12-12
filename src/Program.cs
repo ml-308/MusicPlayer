@@ -8,6 +8,10 @@ namespace MusicPlayer
         [STAThread]
         static void Main(string[] args)
         {
+            // 必须最先执行：在任何窗口 / COM / WinRT 对象创建之前声明应用身份，
+            // 这样 Windows 媒体浮层才会显示「轻音播放器」而不是「未知应用」。失败静默忽略。
+            AppIdentity.Register();
+
             // 「发现新版本」检查：命令行开关 + 无人值守 probe
             UpdateKit.UpdateCheck.Configure(args);
             int? probeExit = UpdateKit.UpdateCheck.TryProbe(args);

@@ -27,6 +27,97 @@ namespace MusicPlayer
         void Unload();
     }
 
+    // ================= 封面缩略图临时缓存 =================
+    // 纯托管代码 + Windows.Storage.winmd 的同步类型：不使用
+    // System.Runtime.WindowsRuntime 的任何互操作扩展（AsRandomAccessStream / AsTask …），
+    // 所以不依赖 GAC 里按伞形 Windows.winmd 编译的那份程序集（那条路会报 CS0012/CS0029）。
+    // 失败一律"无封面"：返回 null / 静默删除，绝不影响播放与启动。
+    internal static class CoverCache
+    {
+        internal const string FolderName = "LightMusicPlayer";
+        internal const int MaxAgeDays = 1;
+
+        // 固定子目录：便于启动时整目录清理，不往 %TEMP% 根下散落文件。
+        internal static string Dir
+        {
+            get { return Path.Combine(Path.GetTempPath(), FolderName); }
+        }
+
+        // 把封面字节写进固定子目录并返回路径；成功返回绝对路径，失败返回 null。
+        internal static string PrepareCoverFile(byte[] cover, string mime)
+        {
+            if (cover == null || cover.Length == 0) return null;
+            string file = null;
+            try
+            {
+                string dir = Dir;
+                Directory.CreateDirectory(dir);
+                file = Path.Combine(dir, "cover-" + Hash(cover) + GuessExtension(mime));
+                File.WriteAllBytes(file, cover);
+                // 刷新时间戳：同名封面被复用时不算陈旧残留
+                try { File.SetLastWriteTimeUtc(file, DateTime.UtcNow); } catch { }
+                return file;
+            }
+            catch
+            {
+                DeleteCoverFile(file);
+                return null;
+            }
+        }
+
+        // 幂等删除；任何失败静默忽略。
+        internal static void DeleteCoverFile(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try { File.Delete(path); } catch { }
+        }
+
+        // 启动清理：删掉子目录里超过 MaxAgeDays 天的封面残留（回收站/崩溃遗留）。
+        internal static void CleanupStale()
+        {
+            try
+            {
+                string dir = Dir;
+                if (!Directory.Exists(dir)) return;
+                DateTime limit = DateTime.UtcNow.AddDays(-MaxAgeDays);
+                foreach (string file in Directory.GetFiles(dir, "cover-*"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTimeUtc(file) >= limit) continue;
+                        File.Delete(file);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        // 扩展名按 MIME 猜，取不到就用 .img：WinRT 按扩展名识别图片格式。
+        static string GuessExtension(string mime)
+        {
+            string m = mime == null ? "" : mime.ToLowerInvariant();
+            if (m.IndexOf("png") >= 0) return ".png";
+            if (m.IndexOf("jpeg") >= 0 || m.IndexOf("jpg") >= 0) return ".jpg";
+            if (m.IndexOf("bmp") >= 0) return ".bmp";
+            if (m.IndexOf("gif") >= 0) return ".gif";
+            return ".img";
+        }
+
+        // FNV-1a 64 位内容哈希：同一封面复用同一文件名，无需额外依赖。
+        static string Hash(byte[] data)
+        {
+            ulong h = 14695981039346656037UL;
+            for (int i = 0; i < data.Length; i++)
+            {
+                h ^= data[i];
+                h *= 1099511628211UL;
+            }
+            h ^= (ulong)data.Length;
+            return h.ToString("x16");
+        }
+    }
+
     // ================= Windows 媒体引擎（Media Foundation / WinRT）=================
     public class WinRtBackend : IAudioBackend
     {
@@ -38,6 +129,8 @@ namespace MusicPlayer
 
         MediaPlayer player;
         MediaNotifications notifications;
+        // 封面临时文件的持有者：系统按需异步读取该 file:// URI，所以文件必须和当前曲目同寿命
+        string coverFile;
         bool loaded, opening, wantsPlayback;
         long startPosition, lastReportedPosition;
         int volume = 100;
@@ -78,7 +171,50 @@ namespace MusicPlayer
             openTimer.Restart();
             try
             {
-                player.Source = MediaSource.CreateFromUri(new Uri(path));
+                // 包成 MediaPlaybackItem 并填好 DisplayProperties：系统媒体浮层与读取 SMTC 的
+                // 第三方软件才能拿到标题/艺术家/封面（裸 MediaSource 只给得出一个文件名）。
+                var source = MediaSource.CreateFromUri(new Uri(path));
+                var item = new MediaPlaybackItem(source);
+                TagInfo tags = null;
+                // 标签来源：TagReader.Read(path)（Tags.cs:47），只读文件头尾，单曲播放时才读一次。
+                try { tags = TagReader.Read(path); }
+                catch { }
+                try
+                {
+                    var props = item.GetDisplayProperties();
+                    props.Type = Windows.Media.MediaPlaybackType.Music;
+                    string title = tags == null ? "" : tags.Title;
+                    if (string.IsNullOrEmpty(title)) title = Path.GetFileNameWithoutExtension(path);
+                    props.MusicProperties.Title = title;
+                    if (tags != null)
+                    {
+                        if (!string.IsNullOrEmpty(tags.Artist)) props.MusicProperties.Artist = tags.Artist;
+                        if (!string.IsNullOrEmpty(tags.Album)) props.MusicProperties.AlbumTitle = tags.Album;
+                    }
+                    // 缩略图（封面）：全部走 Windows.Storage.winmd 里的同步类型
+                    // （RandomAccessStreamReference.CreateFromUri），不碰 GAC 的
+                    // System.Runtime.WindowsRuntime 互操作扩展，因此不会再有 CS0012/CS0029。
+                    // 任何一步失败（写盘、URI 解析、WinRT 拒绝 file://）都静默退化为无封面。
+                    string pendingCover = null;
+                    try
+                    {
+                        if (tags != null && tags.Cover != null && tags.Cover.Length > 0)
+                        {
+                            pendingCover = CoverCache.PrepareCoverFile(tags.Cover, tags.CoverMime);
+                            if (pendingCover != null)
+                            {
+                                props.Thumbnail = Windows.Storage.Streams.RandomAccessStreamReference.CreateFromUri(new Uri(pendingCover));
+                                coverFile = pendingCover;   // 交给系统后与曲目同寿命
+                                pendingCover = null;
+                            }
+                        }
+                    }
+                    catch { }
+                    finally { if (pendingCover != null) CoverCache.DeleteCoverFile(pendingCover); }
+                    item.ApplyDisplayProperties(props);
+                }
+                catch { }
+                player.Source = item;
             }
             catch
             {
@@ -137,7 +273,10 @@ namespace MusicPlayer
             player = null;
             loaded = opening = false;
             notifications = null;
+            string oldCoverFile = coverFile;
+            coverFile = null;
             if (old != null) { try { old.Dispose(); } catch { } }
+            CoverCache.DeleteCoverFile(oldCoverFile);
         }
 
         public long PositionMs
@@ -429,7 +568,11 @@ namespace MusicPlayer
         int volume;
 
         public AudioEngine(Settings settings)
-            : this(settings, CreateNativeBackend, () => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * (1000.0 / System.Diagnostics.Stopwatch.Frequency))) { }
+            : this(settings, CreateNativeBackend, () => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * (1000.0 / System.Diagnostics.Stopwatch.Frequency)))
+        {
+            // 启动清理：%TEMP%\LightMusicPlayer 下超过 1 天的封面残留（上次崩溃留下的）
+            CoverCache.CleanupStale();
+        }
 
         internal AudioEngine(Settings settings, Func<string, IAudioBackend> createBackend, Func<long> clock)
         {

@@ -21,10 +21,20 @@ namespace MusicPlayer
             ImportMusic(new List<string>(settings.Folders), "扫描文件夹", true);
         }
 
-        void ImportMusic(List<string> inputs, string action, bool folderScan, bool? includeSubfolders = null)
+        // extraUnavailable：调用方已经判定为不可导入的条目数（例如 m3u 里指向不存在路径的行）。
+        // extraNote：追加到结果提示后的补充说明（例如展开了几个文件夹、播放列表读取失败原因）。
+        void ImportMusic(List<string> inputs, string action, bool folderScan, bool? includeSubfolders = null, int extraUnavailable = 0, string extraNote = "")
         {
             if (!CanImport()) return;
-            if (inputs.Count == 0) { SetStatus("未找到可导入的歌曲。"); return; }
+            if (extraNote == null) extraNote = "";
+            if (inputs.Count == 0)
+            {
+                string empty = "未找到可导入的歌曲。";
+                if (extraUnavailable > 0) empty += string.Format("（{0} 项无法读取或不支持）", extraUnavailable);
+                if (extraNote.Length > 0) empty += " · " + extraNote;
+                SetStatus(empty);
+                return;
+            }
             scanning = true;
             SetStatus("正在" + action + "…", TimeSpan.Zero);
             UpdateEmptyState();
@@ -33,7 +43,7 @@ namespace MusicPlayer
             ThreadPool.QueueUserWorkItem(delegate
             {
                 var accepted = new List<Track>();
-                int skipped = 0, unavailable = 0;
+                int skipped = 0, unavailable = extraUnavailable;
                 string error = "";
                 try
                 {
@@ -87,6 +97,7 @@ namespace MusicPlayer
                         if (skipped > 0) status += string.Format(" · 跳过重复 {0} 首", skipped);
                         if (refreshed > 0) status += string.Format(" · 恢复可用 {0} 首", refreshed);
                         if (unavailable > 0) status += string.Format(" · 无法读取或不支持 {0} 项", unavailable);
+                        if (extraNote.Length > 0) status += " · " + extraNote;
                         if (error.Length > 0) status += " · " + error;
                         SetStatus(status, TimeSpan.FromSeconds(8));
                         if (SaveLibraryNow() && folderScan && error.Length == 0 && unavailable == 0 && settings.DataVersion < CurrentDataVersion)

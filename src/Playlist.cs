@@ -125,9 +125,28 @@ namespace MusicPlayer
         }
 
         // ---- M3U 导入导出 ----
+        public static bool IsPlaylistFile(string path)
+        {
+            if (path == null) return false;
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            return ext == ".m3u" || ext == ".m3u8";
+        }
+
+        // 旧签名：只要文件路径，不要目录，也不报跳过数量。
         public static List<string> ImportM3U(string file)
         {
+            int skipped;
+            string error;
+            return ImportM3U(file, null, out skipped, out error);
+        }
+
+        // 返回可导入的音频文件路径；folders 非空时追加 m3u 里的目录条目，
+        // skipped 是既不是文件也不是目录（含无法解析的路径）的条目数，error 是读取失败原因。
+        public static List<string> ImportM3U(string file, List<string> folders, out int skipped, out string error)
+        {
             List<string> res = new List<string>();
+            skipped = 0;
+            error = "";
             try
             {
                 string dir = Path.GetDirectoryName(Path.GetFullPath(file));
@@ -136,12 +155,18 @@ namespace MusicPlayer
                     string line = raw.Trim();
                     if (line.Length == 0) continue;
                     if (line.StartsWith("#")) continue;
-                    string p = line;
-                    if (!Path.IsPathRooted(p)) p = Path.Combine(dir, p);
-                    if (File.Exists(p)) res.Add(p);
+                    try
+                    {
+                        string p = line;
+                        if (!Path.IsPathRooted(p)) p = Path.Combine(dir, p);
+                        if (File.Exists(p)) res.Add(p);
+                        else if (Directory.Exists(p)) { if (folders != null) folders.Add(p); }
+                        else skipped++;
+                    }
+                    catch { skipped++; }
                 }
             }
-            catch { }
+            catch (Exception ex) { error = ex.Message; }
             return res;
         }
 

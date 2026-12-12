@@ -90,6 +90,22 @@ namespace MusicPlayer
         bool searchFocused = false;
         const string DefaultStatus = "就绪 · Ctrl+F 搜索 · 空格播放或暂停";
 
+        // 与 Program.LogError 同一套日志文件（可执行文件同目录的 MusicPlayer.error.log），
+        // 供「本该静默但仍需可查」的位置记录真因，不额外弹窗。
+        static void LogQuiet(string what, Exception ex)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(Application.ExecutablePath);
+                string file = Path.Combine(dir, "MusicPlayer.error.log");
+                File.AppendAllText(file,
+                    "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + (what == null ? "" : what) + "\r\n" +
+                    (ex == null ? "(无异常对象)" : ex.ToString()) + "\r\n\r\n",
+                    Encoding.UTF8);
+            }
+            catch { }
+        }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
         const int EM_SETCUEBANNER = 0x1501;
@@ -1036,7 +1052,11 @@ namespace MusicPlayer
                 UpdateStatus();
                 UpdateEmptyState();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 行为不变（仍然不让异常冒到 UI），只把真因写进日志，避免筛选失败被永久吞掉
+                LogQuiet("ApplyFilter 失败", ex);
+            }
         }
 
         // 缩小虚拟列表前先清空选中项，避免 ListView 在旧选中索引失效时抛异常导致列表卡在筛选状态
@@ -1249,9 +1269,49 @@ namespace MusicPlayer
             using (var dialog = new OpenFileDialog())
             {
                 dialog.Filter = "播放列表 (*.m3u;*.m3u8)|*.m3u;*.m3u8|所有文件|*.*";
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                    ImportMusic(Playlist.ImportM3U(dialog.FileName), "导入播放列表", false);
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                ImportPlaylistFile(dialog.FileName, "导入播放列表");
             }
+        }
+
+        // 把 m3u 解析结果并入 inputs / folders，返回无法解析的条目数；读取失败写进 notes。
+        int CollectPlaylist(string file, List<string> inputs, List<string> folders, List<string> notes)
+        {
+            int skipped;
+            string error;
+            inputs.AddRange(Playlist.ImportM3U(file, folders, out skipped, out error));
+            if (error.Length > 0) notes.Add(Path.GetFileName(file) + " 读取失败：" + error);
+            return skipped;
+        }
+
+        // 展开说明：文案必须如实反映 include，否则「没展开子文件夹」却写「展开 N 个文件夹」
+        static string ExpandNote(bool include, int count, bool fromPlaylist)
+        {
+            string scope = fromPlaylist ? "播放列表中的 " + count + " 个文件夹" : count + " 个文件夹";
+            return include ? "已展开" + scope : scope + "仅导入文件夹中直接包含的歌曲";
+        }
+
+        // 导入一个 m3u：里面出现目录条目时才问「包含子文件夹」，取消则中止本次导入。
+        void ImportPlaylistFile(string file, string action)
+        {
+            var inputs = new List<string>();
+            var folders = new List<string>();
+            var notes = new List<string>();
+            int skipped = CollectPlaylist(file, inputs, folders, notes);
+            bool? include = null;
+            if (folders.Count > 0)
+            {
+                include = FolderImportDialog.Choose(this, T, file, settings.Recursive, true);
+                if (!include.HasValue)
+                {
+                    SetStatus("已取消导入播放列表：" + Path.GetFileName(file));
+                    return;
+                }
+                // 目录条目并入队尾：m3u 里已解析出的歌曲保持原有先后顺序
+                inputs.AddRange(folders);
+                notes.Add(ExpandNote(include.Value, folders.Count, true));
+            }
+            ImportMusic(inputs, action, false, include, skipped, string.Join(" · ", notes.ToArray()));
         }
 
         void ExportPlaylist()
@@ -1689,16 +1749,36 @@ namespace MusicPlayer
         {
             string[] items = (string[])e.Data.GetData(DataFormats.FileDrop);
             if (items == null || items.Length == 0 || !CanImport()) return;
-            var folders = Array.FindAll(items, Directory.Exists);
+            // 拖入的 .m3u/.m3u8 与菜单使用同一套解析与问询；整批只投递一次 ImportMusic，
+            // 因为 ImportMusic 会在导入期间把 scanning 置位，第二次调用会被静默拒绝。
+            var playlists = Array.FindAll(items, delegate(string p) { return Playlist.IsPlaylistFile(p); });
+            var rest = Array.FindAll(items, delegate(string p) { return !Playlist.IsPlaylistFile(p); });
+            // 保持用户拖入的原始顺序：文件与目录同列入队（ImportMusic 会按真实类型分流），
+            // 只有 m3u 里出现的目录条目在被确认后才追加到队尾，用户直接拖入的条目次序不变。
+            var inputs = new List<string>(rest);
+            var dragDirs = new List<string>(Array.FindAll(rest, Directory.Exists));
+            var playlistDirs = new List<string>();
+            var notes = new List<string>();
+            int skipped = 0;
+            foreach (string playlist in playlists) skipped += CollectPlaylist(playlist, inputs, playlistDirs, notes);
             bool? include = null;
-            if (folders.Length > 0)
+            int dirCount = dragDirs.Count + playlistDirs.Count;
+            if (dirCount > 0)
             {
-                string selection = folders.Length == 1 ? folders[0] : string.Format("已选择 {0} 个文件夹", folders.Length);
-                bool initial = folders.Length == 1 ? settings.IncludeSubfolders(folders[0]) : settings.Recursive;
-                include = FolderImportDialog.Choose(this, T, selection, initial);
-                if (!include.HasValue) return;
+                string selection = dirCount == 1
+                    ? (dragDirs.Count == 1 ? dragDirs[0] : playlistDirs[0])
+                    : string.Format("已选择 {0} 个文件夹", dirCount);
+                bool initial = (dragDirs.Count == 1 && dirCount == 1 && playlists.Length == 0) ? settings.IncludeSubfolders(dragDirs[0]) : settings.Recursive;
+                include = FolderImportDialog.Choose(this, T, selection, initial, playlists.Length > 0);
+                if (!include.HasValue)
+                {
+                    SetStatus(playlists.Length > 0 ? "已取消导入播放列表。" : "已取消导入。");
+                    return;
+                }
+                if (playlistDirs.Count > 0) inputs.AddRange(playlistDirs);
+                notes.Add(ExpandNote(include.Value, dirCount, playlists.Length > 0));
             }
-            ImportMusic(new List<string>(items), "拖放导入", false, include);
+            ImportMusic(inputs, playlists.Length > 0 ? "拖放导入播放列表" : "拖放导入", false, include, skipped, string.Join(" · ", notes.ToArray()));
         }
 
         void RevealSelected()

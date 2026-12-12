@@ -78,63 +78,125 @@ namespace MusicPlayer
 
         void SelectPlaylist(string name)
         {
-            activePlaylistName = name ?? "";
-            settings.ActivePlaylist = activePlaylistName;
-            RefreshActivePaths();
-            if (txtSearch.Text.Length > 0) txtSearch.Clear();
-            if (searchTimer != null) searchTimer.Stop();
-            ApplyFilter();
-            MarkPlaylistNav();
-            settings.Save(configPath);
-            SetStatus(activePlaylistName.Length == 0 ? "正在显示全部歌曲" : "歌单：" + activePlaylistName);
+            try
+            {
+                activePlaylistName = name ?? "";
+                settings.ActivePlaylist = activePlaylistName;
+                RefreshActivePaths();
+                if (txtSearch.Text.Length > 0) txtSearch.Clear();
+                if (searchTimer != null) searchTimer.Stop();
+                ApplyFilter();
+                MarkPlaylistNav();
+                settings.Save(configPath);
+                SetStatus(activePlaylistName.Length == 0 ? "正在显示全部歌曲" : "歌单：" + activePlaylistName);
+            }
+            catch (Exception ex)
+            {
+                // 切换歌单失败只记录真因，不让异常冒到 UI 线程（否则整窗崩溃）
+                LogQuiet("SelectPlaylist(" + name + ") 失败", ex);
+            }
+        }
+
+        // 点击歌单按钮一律延迟执行：菜单/更新等重建导航时会释放旧按钮，
+        // 在按钮自己的 Click 里同步切歌单会把「正在处理的事件源」一起释放。
+        // pendingPlaylistRequest 保留最后一次点击目标：连点两次时两个延迟回调都按最后目标执行，
+        // 因此不会出现「先到的请求把后到的选中覆盖掉」。
+        string pendingPlaylistRequest;
+
+        void RequestPlaylist(string name)
+        {
+            if (string.IsNullOrEmpty(name) || IsDisposed) return;
+            pendingPlaylistRequest = name;
+            try
+            {
+                if (!IsHandleCreated) return;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (IsDisposed) return;
+                    string target = pendingPlaylistRequest;
+                    if (string.IsNullOrEmpty(target)) return;
+                    SelectPlaylist(target);
+                });
+            }
+            catch (Exception ex)
+            {
+                LogQuiet("RequestPlaylist(" + name + ") 排队失败", ex);
+            }
         }
 
         void MarkPlaylistNav()
         {
-            if (btnLibraryNav != null) btnLibraryNav.Selected = (activePlaylistName.Length == 0);
+            if (btnLibraryNav != null && !btnLibraryNav.IsDisposed) btnLibraryNav.Selected = (activePlaylistName.Length == 0);
             for (int i = 0; i < playlistButtons.Count; i++)
             {
                 FlatButton b = playlistButtons[i];
+                if (b == null || b.IsDisposed) continue;
                 b.Selected = string.Equals(Convert.ToString(b.Tag), activePlaylistName, StringComparison.Ordinal);
                 b.Invalidate();
             }
-            if (btnLibraryNav != null) btnLibraryNav.Invalidate();
+            if (btnLibraryNav != null && !btnLibraryNav.IsDisposed) btnLibraryNav.Invalidate();
         }
 
         void RebuildPlaylistNav()
         {
             if (playlistPanel == null) return;
             playlistPanel.SuspendLayout();
-            for (int i = 0; i < playlistButtons.Count; i++)
+            try
             {
-                FlatButton old = playlistButtons[i];
-                playlistPanel.Controls.Remove(old);
-                old.Dispose();
-            }
-            playlistButtons.Clear();
-
-            for (int i = 0; i < settings.Playlists.Count; i++)
-            {
-                PlaylistDef pd = settings.Playlists[i];
-                FlatButton b = new FlatButton(T);
-                b.Glyph = Glyphs.Library;
-                b.Text = pd.Name;
-                b.Font = T.BaseFont;
-                b.LeftAlign = true;
-                b.Ghost = true;
-                b.Radius = 8;
-                b.Tag = pd.Name;
-                b.Selected = string.Equals(pd.Name, activePlaylistName, StringComparison.Ordinal);
-                b.Click += delegate(object s, EventArgs e) { SelectPlaylist(Convert.ToString(((Control)s).Tag)); };
-                b.MouseUp += delegate(object s, MouseEventArgs e)
+                for (int i = 0; i < playlistButtons.Count; i++)
                 {
-                    if (e.Button == MouseButtons.Right) ShowPlaylistMenu((Control)s, Convert.ToString(((Control)s).Tag));
-                };
-                if (tips != null) tips.SetToolTip(b, pd.Name + "（" + pd.Paths.Count + " 首）· 右键更多");
-                playlistPanel.Controls.Add(b);
-                playlistButtons.Add(b);
+                    FlatButton old = playlistButtons[i];
+                    if (old == null) continue;
+                    playlistPanel.Controls.Remove(old);
+                    if (!old.IsDisposed) old.Dispose();
+                }
+                playlistButtons.Clear();
+
+                for (int i = 0; i < settings.Playlists.Count; i++)
+                {
+                    PlaylistDef pd = settings.Playlists[i];
+                    FlatButton b = new FlatButton(T);
+                    b.Glyph = Glyphs.Library;
+                    b.Text = pd.Name;
+                    b.Font = T.BaseFont;
+                    b.LeftAlign = true;
+                    b.Ghost = true;
+                    b.Radius = 8;
+                    b.Tag = pd.Name;
+                    b.Selected = string.Equals(pd.Name, activePlaylistName, StringComparison.Ordinal);
+                    b.Click += delegate(object s, EventArgs e)
+                    {
+                        Control c = s as Control;
+                        string n = c == null ? null : Convert.ToString(c.Tag);
+                        RequestPlaylist(n);
+                    };
+                    b.MouseUp += delegate(object s, MouseEventArgs e)
+                    {
+                        if (e.Button == MouseButtons.Right) ShowPlaylistMenu((Control)s, Convert.ToString(((Control)s).Tag));
+                    };
+                    if (tips != null) tips.SetToolTip(b, pd.Name + "（" + pd.Paths.Count + " 首）· 右键更多");
+                    playlistButtons.Add(b);
+                    playlistPanel.Controls.Add(b);
+                }
             }
-            playlistPanel.ResumeLayout();
+            catch (Exception ex)
+            {
+                // 创建过程中途失败：把半成品按钮清掉，避免侧栏留下无主控件或半截列表
+                LogQuiet("RebuildPlaylistNav 失败", ex);
+                for (int i = 0; i < playlistButtons.Count; i++)
+                {
+                    FlatButton half = playlistButtons[i];
+                    if (half == null) continue;
+                    try { playlistPanel.Controls.Remove(half); } catch { }
+                    try { if (!half.IsDisposed) half.Dispose(); } catch { }
+                }
+                playlistButtons.Clear();
+            }
+            finally
+            {
+                // 无论成功失败都必须恢复布局，否则面板永久停在 Suspend 态
+                if (!playlistPanel.IsDisposed) playlistPanel.ResumeLayout(false);
+            }
             LayoutPlaylistNav();
             MarkPlaylistNav();
         }
@@ -153,6 +215,7 @@ namespace MusicPlayer
             for (int i = 0; i < playlistButtons.Count; i++)
             {
                 FlatButton b = playlistButtons[i];
+                if (b == null || b.IsDisposed) continue;
                 b.ShowText = !compactSidebar;
                 b.Size = new Size(w, rowH);
                 b.Location = new Point(x, y + scroll);
