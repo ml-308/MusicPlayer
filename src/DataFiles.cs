@@ -188,6 +188,11 @@ namespace MusicPlayer
     internal static class DataFiles
     {
         enum ReadStatus { Missing, Invalid, Valid }
+
+        // 单个文件的健康状态，供「不允许静默回退到 .bak」的调用方判断
+        internal enum FileHealth { Missing, Valid, Damaged }
+
+        internal const string BackupSuffix = ".bak";
         internal delegate bool ReadDocument<T>(object document, out T data);
 
         static readonly object gate = new object();
@@ -205,13 +210,45 @@ namespace MusicPlayer
             {
                 byte[] bytes;
                 if (Read(file, read, out data, out bytes) == ReadStatus.Valid) return true;
-                return Read(file + ".bak", read, out data, out bytes) == ReadStatus.Valid;
+                return Read(file + BackupSuffix, read, out data, out bytes) == ReadStatus.Valid;
             }
+        }
+
+        internal static string BackupPath(string file) { return file + BackupSuffix; }
+
+        // 只读这一个文件：不回退 .bak。给「备份里是上一代内容、静默回退等于让已删除的
+        // 数据复活」的调用方（playlists.json）用；曲库/设置继续走上面的 TryLoad，行为不变。
+        public static bool TryLoadPrimary<T>(string file, ReadDocument<T> read, out T data, out FileHealth health)
+        {
+            data = default(T);
+            health = FileHealth.Missing;
+            if (string.IsNullOrEmpty(file)) return false;
+            lock (gate)
+            {
+                byte[] bytes;
+                ReadStatus status = Read(file, read, out data, out bytes);
+                if (status == ReadStatus.Valid)
+                {
+                    health = FileHealth.Valid;
+                    return true;
+                }
+                data = default(T);
+                health = status == ReadStatus.Invalid ? FileHealth.Damaged : FileHealth.Missing;
+                return false;
+            }
+        }
+
+        public static FileHealth Inspect<T>(string file, ReadDocument<T> read)
+        {
+            T ignored;
+            FileHealth health;
+            TryLoadPrimary(file, read, out ignored, out health);
+            return health;
         }
 
         public static bool Exists(string file)
         {
-            return !string.IsNullOrEmpty(file) && (MayExist(file) || MayExist(file + ".bak"));
+            return !string.IsNullOrEmpty(file) && (MayExist(file) || MayExist(file + BackupSuffix));
         }
 
         public static bool Save<T>(string file, string content, ReadDocument<T> read)
@@ -225,7 +262,7 @@ namespace MusicPlayer
                 {
                     file = Path.GetFullPath(file);
                     string dir = Path.GetDirectoryName(file);
-                    string backup = file + ".bak";
+                    string backup = BackupPath(file);
                     T ignored;
                     byte[] primaryBytes;
                     ReadStatus primary = Read(file, read, out ignored, out primaryBytes);

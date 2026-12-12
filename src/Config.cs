@@ -161,6 +161,11 @@ namespace MusicPlayer
         public List<string> Paths = new List<string>();
         // 路径 → SHA256（用于重扫描时判断文件是否真的变了）
         public Dictionary<string, string> Hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // 路径 → 歌手/专辑/时长等自带信息（v2.0.1 起；歌单不再依赖曲库。
+        // 旧文件没有这一段，读侧回退到「从曲库取」的旧逻辑）
+        public Dictionary<string, PlaylistEntry> Entries = new Dictionary<string, PlaylistEntry>(StringComparer.OrdinalIgnoreCase);
+        // 内容变更计数：只用于界面缓存失效，不参与序列化
+        public int Revision;
 
         public PlaylistDef() { }
         public PlaylistDef(string name) { Name = name; }
@@ -187,6 +192,98 @@ namespace MusicPlayer
             foreach (KeyValuePair<string, string> kv in Hashes)
                 if (!keep.Contains(kv.Key)) dead.Add(kv.Key);
             for (int i = 0; i < dead.Count; i++) Hashes.Remove(dead[i]);
+        }
+
+        // 内容变了就加一：界面用它判断「歌单自带曲目」缓存是否还有效
+        public void Touch() { Revision++; }
+
+        public PlaylistEntry EntryOf(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            PlaylistEntry entry;
+            return Entries.TryGetValue(path, out entry) ? entry : null;
+        }
+
+        public void SetEntry(string path, PlaylistEntry entry)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            if (entry == null) Entries.Remove(path);
+            else Entries[path] = entry;
+            Touch();
+        }
+
+        public void DropEntriesExcept(List<string> keepPaths)
+        {
+            if (keepPaths == null) { Entries.Clear(); return; }
+            HashSet<string> keep = new HashSet<string>(keepPaths, StringComparer.OrdinalIgnoreCase);
+            List<string> dead = new List<string>();
+            foreach (KeyValuePair<string, PlaylistEntry> kv in Entries)
+                if (!keep.Contains(kv.Key)) dead.Add(kv.Key);
+            for (int i = 0; i < dead.Count; i++) Entries.Remove(dead[i]);
+        }
+    }
+
+    // 歌单自带的一首曲目信息：即使该曲目已从曲库移除，歌单仍能显示与播放。
+    // v2.0.0 的 playlists.json 里没有这一层，读侧按「从曲库取」的旧逻辑回退。
+    public class PlaylistEntry
+    {
+        public string Title = "";
+        public string Artist = "";
+        public string Album = "";
+        public string AlbumArtist = "";
+        public string Genre = "";
+        public double Duration;      // 秒
+        public long Size;
+        public long MTime;           // 文件修改时间（Unix 秒）
+        public int Bitrate;
+        public int SampleRate;
+        public int Year;
+        public int TrackNo;
+        public int DiscNo;
+        public int Channels;
+        public bool Tags = true;     // false = 只有路径等基础信息，标签等后台补齐
+
+        public static PlaylistEntry FromTrack(Track t)
+        {
+            if (t == null) return null;
+            PlaylistEntry e = new PlaylistEntry();
+            e.Title = t.Title ?? "";
+            e.Artist = t.Artist ?? "";
+            e.Album = t.Album ?? "";
+            e.AlbumArtist = t.AlbumArtist ?? "";
+            e.Genre = t.Genre ?? "";
+            e.Duration = t.Duration;
+            e.Size = t.Size;
+            e.MTime = t.MTime;
+            e.Bitrate = t.Bitrate;
+            e.SampleRate = t.SampleRate;
+            e.Year = t.Year;
+            e.TrackNo = t.TrackNo;
+            e.DiscNo = t.DiscNo;
+            e.Channels = t.Channels;
+            e.Tags = t.TagsLoaded && !t.TagsFailed;
+            return e;
+        }
+
+        // 只覆盖确实有值的字段，避免空字段把已有信息抹掉
+        public void ApplyTo(Track t)
+        {
+            if (t == null) return;
+            if (!string.IsNullOrEmpty(Title)) t.Title = Title;
+            if (!string.IsNullOrEmpty(Artist)) t.Artist = Artist;
+            if (!string.IsNullOrEmpty(Album)) t.Album = Album;
+            if (!string.IsNullOrEmpty(AlbumArtist)) t.AlbumArtist = AlbumArtist;
+            if (!string.IsNullOrEmpty(Genre)) t.Genre = Genre;
+            if (Duration > 0) t.Duration = Duration;
+            if (Size > 0) t.Size = Size;
+            if (MTime > 0) t.MTime = MTime;
+            if (Bitrate > 0) t.Bitrate = Bitrate;
+            if (SampleRate > 0) t.SampleRate = SampleRate;
+            if (Year > 0) t.Year = Year;
+            if (TrackNo > 0) t.TrackNo = TrackNo;
+            if (DiscNo > 0) t.DiscNo = DiscNo;
+            if (Channels > 0) t.Channels = Channels;
+            if (Tags) t.TagsLoaded = true;
         }
     }
 
@@ -537,10 +634,54 @@ namespace MusicPlayer
                 var playlist = new PlaylistDef((string)name);
                 playlist.Paths = Json.GetStrList(fields, "tracks");
                 playlist.Hashes = Json.GetStrMap(fields, "hashes");
+                // 新字段；旧文件（只有 name/tracks/hashes）没有它，同样正常读入
+                ReadEntries(fields, playlist);
                 result.Add(playlist);
             }
             entries = result;
             return true;
+        }
+
+        // entries 段是 v2.0.1 新增的。缺失、类型不对、个别记录损坏都只按「从曲库取」回退，
+        // 绝不能因此判定整个歌单文件无效——升级不能丢歌单。
+        static void ReadEntries(Dictionary<string, object> fields, PlaylistDef playlist)
+        {
+            object raw;
+            if (fields == null || !fields.TryGetValue("entries", out raw) || raw == null) return;
+            var map = Json.AsObj(raw);
+            if (map == null) return;
+            foreach (KeyValuePair<string, object> item in map)
+            {
+                if (string.IsNullOrEmpty(item.Key)) continue;
+                var fields2 = Json.AsObj(item.Value);
+                if (fields2 == null) continue;
+                PlaylistEntry e = new PlaylistEntry();
+                e.Title = EntryStr(fields2, "t");
+                e.Artist = EntryStr(fields2, "a");
+                e.Album = EntryStr(fields2, "al");
+                e.AlbumArtist = EntryStr(fields2, "aa");
+                e.Genre = EntryStr(fields2, "g");
+                e.Duration = Json.GetLong(fields2, "dur", 0) / 1000.0;
+                e.Size = Json.GetLong(fields2, "sz", 0);
+                e.MTime = Json.GetLong(fields2, "mt", 0);
+                e.Bitrate = Json.GetInt(fields2, "br", 0);
+                e.SampleRate = Json.GetInt(fields2, "sr", 0);
+                e.Year = Json.GetInt(fields2, "y", 0);
+                e.TrackNo = Json.GetInt(fields2, "n", 0);
+                e.DiscNo = Json.GetInt(fields2, "dn", 0);
+                e.Channels = Json.GetInt(fields2, "ch", 0);
+                e.Tags = Json.GetBool(fields2, "ht", true);
+                playlist.Entries[item.Key] = e;
+            }
+        }
+
+        // 只接受标量：结构型值说明文件被改坏了，按缺失处理
+        static string EntryStr(Dictionary<string, object> d, string key)
+        {
+            object value;
+            if (d == null || !d.TryGetValue(key, out value) || value == null) return "";
+            if (value is Dictionary<string, object> || value is List<object>) return "";
+            return Convert.ToString(value, CultureInfo.InvariantCulture);
         }
 
         public static bool Save(string file, List<PlaylistDef> list)
@@ -566,15 +707,47 @@ namespace MusicPlayer
                             if (!string.IsNullOrEmpty(h)) hs[path] = h;
                         }
                         d["hashes"] = hs;
+                        // 歌单自带的曲目信息（v2.0.1）：只写仍在 tracks 里的路径
+                        d["entries"] = EntriesJson(p);
                         arr.Add(d);
                     }
                 }
                 Dictionary<string, object> root = new Dictionary<string, object>();
-                root["version"] = 2;
+                // 3 = v2.0.1（新增 entries）。读侧不依赖版本号，旧版程序也能读新文件
+                root["version"] = 3;
                 root["playlists"] = arr;
                 return DataFiles.Save<List<PlaylistDef>>(file, Json.Encode(root), ReadDocument);
             }
             catch { return false; }
+        }
+
+        static Dictionary<string, object> EntriesJson(PlaylistDef p)
+        {
+            Dictionary<string, object> res = new Dictionary<string, object>();
+            if (p.Entries == null || p.Entries.Count == 0) return res;
+            for (int i = 0; i < p.Paths.Count; i++)
+            {
+                PlaylistEntry e = p.EntryOf(p.Paths[i]);
+                if (e == null) continue;
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["t"] = e.Title ?? "";
+                d["a"] = e.Artist ?? "";
+                d["al"] = e.Album ?? "";
+                d["aa"] = e.AlbumArtist ?? "";
+                d["g"] = e.Genre ?? "";
+                d["dur"] = (long)Math.Round(e.Duration * 1000.0);   // 毫秒，避免浮点落盘
+                d["sz"] = e.Size;
+                d["mt"] = e.MTime;
+                d["br"] = e.Bitrate;
+                d["sr"] = e.SampleRate;
+                d["y"] = e.Year;
+                d["n"] = e.TrackNo;
+                d["dn"] = e.DiscNo;
+                d["ch"] = e.Channels;
+                d["ht"] = e.Tags;
+                res[p.Paths[i]] = d;
+            }
+            return res;
         }
     }
 

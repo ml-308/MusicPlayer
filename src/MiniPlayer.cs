@@ -369,7 +369,10 @@ namespace MusicPlayer
             m.BackColor = T.Panel;
             m.ForeColor = T.Text;
             m.Font = T.BaseFont;
-            m.Closed += delegate { m.Dispose(); };
+            // 崩溃修复（v2.0.1）：不能在 Closed 里同步 Dispose。Closed 返回后 WinForms 仍在
+            // ToolStripDropDown.OnItemClicked / SetVisibleCore 里访问这个下拉框，
+            // 同步释放必抛 ObjectDisposedException（迷你窗音量菜单的黄图标错误框）。
+            m.Closed += delegate { MenuLifetime.ReleaseLater(this, m); };
             m.Items.Add("音量：" + host.MiniVolume + "%");
             m.Items.Add(new ToolStripSeparator());
             for (int v = 100; v >= 0; v -= 20)

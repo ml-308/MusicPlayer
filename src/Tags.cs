@@ -90,7 +90,9 @@ namespace MusicPlayer
             t.Album = TextDecode.Tidy(TextDecode.Fix(t.Album));
             t.AlbumArtist = TextDecode.Tidy(TextDecode.Fix(t.AlbumArtist));
             t.Genre = TextDecode.Tidy(TextDecode.Fix(t.Genre));
-            t.Lyrics = TextDecode.Fix(t.Lyrics ?? "").Trim();
+            // 内嵌歌词与普通文本字段一致：先按统一判定链重新猜一次（可能是被声明成 Latin-1 的
+            // UTF-8 / GBK / Big5 / 泰文…），再 Fix；歌词是多行文本，不能过 Tidy（会把换行压成空格）。
+            t.Lyrics = ReviveLyrics(t.Lyrics ?? "").Trim();
 
             if (IsJunk(t.AlbumArtist)) t.AlbumArtist = "";
             if (IsJunk(t.Artist)) t.Artist = "";
@@ -101,6 +103,29 @@ namespace MusicPlayer
             t.Title = Library.StripLeadingTrackNumber(t.Title);
             t.Artist = Library.StripLeadingTrackNumber(t.Artist);
             if (IsJunk(t.Artist)) t.Artist = "";
+        }
+
+        // 歌词专用的还原：整串都落在 0x80..0xFF 时把它当字节流重新走统一判定链，
+        // 命中得分更高才采用，否则退回原来的 Fix 行为（不降低既有能力）。
+        static string ReviveLyrics(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            int high = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] >= 0x100) return TextDecode.Fix(s);
+                if (s[i] >= 0x80) high++;
+            }
+            if (high < 2) return TextDecode.Fix(s);
+            byte[] raw = new byte[s.Length];
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] > 0xFF) return TextDecode.Fix(s);
+                raw[i] = (byte)s[i];
+            }
+            string guess = TextDecode.Guess(raw, 0, raw.Length);
+            if (guess != null && TextDecode.Score(guess) > TextDecode.Score(s) + 2) return guess;
+            return TextDecode.Fix(s);
         }
 
         // 只有一侧为空时才拆 "艺术家 - 标题"，避免误伤本身带连字符的歌名
@@ -193,6 +218,17 @@ namespace MusicPlayer
         static string Ascii(byte[] b, int p, int n) { StringBuilder sb = new StringBuilder(); for (int i = 0; i < n && p + i < b.Length; i++) { char c = (char)b[p + i]; if (c == '\0') break; sb.Append(c); } return sb.ToString(); }
         static string Latin1(byte[] b, int p, int n) { return Encoding.GetEncoding(28591).GetString(b, p, Math.Max(0, Math.Min(n, b.Length - p))); }
         static string Utf8(byte[] b, int p, int n) { return TextDecode.Guess(b, p, Math.Max(0, Math.Min(n, b.Length - p))); }
+        // MP4 ilst 的 data 原子：dtype 0/1 是 UTF-8（或隐式），dtype 2 是 UTF-16BE。
+        // 只有文本键走这里，covr / trkn / disk 等仍按原路径处理，不受影响。
+        static string IlstText(byte[] b, int p, int dtype)
+        {
+            int n = Math.Max(0, b.Length - p);
+            if (dtype == 2)
+            {
+                try { return Encoding.BigEndianUnicode.GetString(b, p, n); } catch { return ""; }
+            }
+            return Utf8(b, p, n);
+        }
         static bool Match(byte[] b, int p, string s) { if (p + s.Length > b.Length) return false; for (int i = 0; i < s.Length; i++) if (b[p + i] != (byte)s[i]) return false; return true; }
 
         static string DecodeText(byte[] d, int p, out int next)
@@ -908,13 +944,13 @@ namespace MusicPlayer
                         {
                             int dtype = Be32(b, 0);
                             int payload = 8;
-                            if (key == "\xA9nam") t.Title = Utf8(b, payload, b.Length - payload);
-                            else if (key == "\xA9ART") t.Artist = Utf8(b, payload, b.Length - payload);
-                            else if (key == "\xA9alb") t.Album = Utf8(b, payload, b.Length - payload);
-                            else if (key == "aART") t.AlbumArtist = Utf8(b, payload, b.Length - payload);
-                            else if (key == "\xA9gen") t.Genre = Utf8(b, payload, b.Length - payload);
-                            else if (key == "\xA9lyr") { if (t.Lyrics.Length == 0) t.Lyrics = Utf8(b, payload, b.Length - payload); }
-                            else if (key == "\xA9day") { string v = Utf8(b, payload, b.Length - payload); int y; int.TryParse(v.Length >= 4 ? v.Substring(0, 4) : v, out y); if (y > 0) t.Year = y; }
+                            if (key == "\xA9nam") t.Title = IlstText(b, payload, dtype);
+                            else if (key == "\xA9ART") t.Artist = IlstText(b, payload, dtype);
+                            else if (key == "\xA9alb") t.Album = IlstText(b, payload, dtype);
+                            else if (key == "aART") t.AlbumArtist = IlstText(b, payload, dtype);
+                            else if (key == "\xA9gen") t.Genre = IlstText(b, payload, dtype);
+                            else if (key == "\xA9lyr") { if (t.Lyrics.Length == 0) t.Lyrics = IlstText(b, payload, dtype); }
+                            else if (key == "\xA9day") { string v = IlstText(b, payload, dtype); int y; int.TryParse(v.Length >= 4 ? v.Substring(0, 4) : v, out y); if (y > 0) t.Year = y; }
                             else if (key == "trkn")
                             {
                                 if (b.Length >= payload + 4) t.TrackNo = Be16(b, payload + 2);

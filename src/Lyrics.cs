@@ -216,14 +216,23 @@ namespace MusicPlayer
         public static string ReadTextSmart(string path)
         {
             byte[] b = File.ReadAllBytes(path);
+            // 快路径：BOM 与严格 UTF-8 直接返回，不走猜测（保证性能与确定性）
             if (b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) return Encoding.UTF8.GetString(b, 3, b.Length - 3);
             if (b.Length >= 2 && b[0] == 0xFF && b[1] == 0xFE) return Encoding.Unicode.GetString(b, 2, b.Length - 2);
             if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(b, 2, b.Length - 2);
             try { return new UTF8Encoding(false, true).GetString(b); }
             catch { }
-            try { return Encoding.GetEncoding(936).GetString(b); }
+            // 其余交给与标签共用的统一判定链：GBK / Big5 / Shift-JIS / EUC-KR / 泰 / 西里尔 / 阿拉伯 / 希伯来 / 越南
+            string g = TextDecode.Guess(b, 0, b.Length);
+            if (g != null && TextDecode.Score(g) > 0) return g;
+            // 判定链没有正项证据（=只有 Latin-1 兜底）时，保留原来的 Encoding.Default 末位兜底
+            try
+            {
+                string d2 = Encoding.Default.GetString(b);
+                if (TextDecode.Score(d2) > TextDecode.Score(g)) return d2;
+            }
             catch { }
-            try { return Encoding.Default.GetString(b); } catch { return ""; }
+            return g == null ? "" : g;
         }
 
         public static Lyrics ParseLrc(string text)
