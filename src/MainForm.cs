@@ -92,7 +92,8 @@ namespace MusicPlayer
 
         // 与 Program.LogError 同一套日志文件（可执行文件同目录的 MusicPlayer.error.log），
         // 供「本该静默但仍需可查」的位置记录真因，不额外弹窗。
-        static void LogQuiet(string what, Exception ex)
+        // internal（v2.1.0）：MenuLifetime 是同级类，菜单释放失败也要进同一份日志。
+        internal static void LogQuiet(string what, Exception ex)
         {
             try
             {
@@ -689,6 +690,16 @@ namespace MusicPlayer
             ToolStripMenuItem addTo = new ToolStripMenuItem("添加到歌单");
             addTo.DropDownOpening += delegate(object s, EventArgs e) { BuildAddToPlaylistMenu(addTo); };
             listMenu.Items.Add(addTo);
+            // v2.1.0：当前正查看某个歌单时，直接在列表右键菜单里从磁盘挑文件加入该歌单。
+            // 与侧边栏菜单一致走延迟投递（PostMenuAction），不同步执行，避免菜单自身消息处理期间改动列表。
+            ToolStripMenuItem addFromFiles = new ToolStripMenuItem("从文件添加到本歌单…", null,
+                delegate(object s, EventArgs e)
+                {
+                    string target = activePlaylistName;
+                    PostMenuAction(delegate { AddFilesToPlaylist(target); });
+                });
+            addFromFiles.Visible = false;
+            listMenu.Items.Add(addFromFiles);
             ToolStripMenuItem removeFromPl = new ToolStripMenuItem("从当前歌单移除", null, delegate(object s, EventArgs e) { RemoveSelectedFromPlaylist(); });
             listMenu.Items.Add(removeFromPl);
             ToolStripMenuItem removeLib = new ToolStripMenuItem("从曲库移除", null, delegate(object s, EventArgs e) { RemoveFromLibrary(); });
@@ -710,6 +721,8 @@ namespace MusicPlayer
             {
                 bool inPlaylist = (activePaths != null);
                 removeFromPl.Visible = inPlaylist;
+                addFromFiles.Visible = inPlaylist;
+                addFromFiles.Text = inPlaylist ? "从文件添加到「" + activePlaylistName + "」…" : "从文件添加到本歌单…";
                 removeLib.Text = inPlaylist ? "从曲库彻底移除…" : "从曲库移除";
             };
             list.ContextMenuStrip = listMenu;
@@ -1201,7 +1214,7 @@ namespace MusicPlayer
             using (var dialog = new OpenFileDialog())
             {
                 dialog.Multiselect = true;
-                dialog.Filter = "音频文件|*.mp3;*.wav;*.wma;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.opus;*.aif;*.aiff;*.ape;*.wv;*.mp4;*.mka|所有文件|*.*";
+                dialog.Filter = AudioFileFilter;   // 与歌单「从文件添加」共用同一份过滤器（见 MainForm.Playlists.cs）
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                     ImportMusic(new List<string>(dialog.FileNames), "添加文件", false);
             }

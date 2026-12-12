@@ -292,11 +292,13 @@ namespace MusicPlayer
         }
 
         // ---------------- ID3v2 ----------------
-        static bool ParseId3v2(byte[] tag, TagInfo t, bool coverWanted)
+        // tag 是「帧区」缓冲（不含那 10 字节 header），所以版本号与全局标志必须由调用方从 header 传入：
+        // 旧代码在这里写 ver = tag[3]，取到的其实是首帧 ID 的第 4 个字符（"TIT2" 的 '2' = 0x32，
+        // 永不等于 2/3/4），于是 ID3v2.4 的 syncsafe 帧长被当成大端读 → 帧长算错 → 后续帧全错位，
+        // ID3v2.2 的 3 字节 ID 也一并被当成 4 字节。v2.3 当时只是靠落到 else 分支（Be32）碰巧正确。
+        static bool ParseId3v2(byte[] tag, TagInfo t, bool coverWanted, int ver, byte flags)
         {
             if (tag.Length < 10) return false;
-            int ver = tag[3];
-            byte flags = tag[5];
 
             int p = 0;
             if ((flags & 0x40) != 0)
@@ -453,14 +455,24 @@ namespace MusicPlayer
         }
 
         // ---------------- ID3v1 ----------------
+        // ID3v1 的字段是「零填充/尾部空格的 30 字节原始串」，中文几乎都是 GBK 或 Big5 原生字节，
+        // 按 Latin-1 硬解会把「林俊杰」解成 "ÁÖ¿¡½Ü"，于是既显示乱码、又因"非空"而失去文件名回退。
+        // 先去尾部 0x00 与空格，再在 gbk/big5 之间择优（TextDecode.GuessCjk），其余清理逻辑不变。
+        static string V1Field(byte[] b, int p, int n)
+        {
+            int e = p + Math.Min(n, b.Length - p);
+            while (e > p && (b[e - 1] == 0 || b[e - 1] == 0x20)) e--;
+            return Clean(TextDecode.GuessCjk(b, p, e - p));
+        }
+
         static void ParseId3v1(Stream fs, TagInfo t)
         {
             if (fs.Length < 128) return;
             byte[] b = ReadAt(fs, fs.Length - 128, 128);
             if (b.Length < 128 || !Match(b, 0, "TAG")) return;
-            if (t.Title == "") t.Title = Clean(Latin1(b, 3, 30));
-            if (t.Artist == "") t.Artist = Clean(Latin1(b, 33, 30));
-            if (t.Album == "") t.Album = Clean(Latin1(b, 63, 30));
+            if (t.Title == "") t.Title = V1Field(b, 3, 30);
+            if (t.Artist == "") t.Artist = V1Field(b, 33, 30);
+            if (t.Album == "") t.Album = V1Field(b, 63, 30);
             if (t.Year == 0) { int y; int.TryParse(Clean(Latin1(b, 93, 4)), out y); if (y > 0) t.Year = y; }
             byte commentEnd = b[125];
             if (commentEnd == 0) { if (t.TrackNo == 0) t.TrackNo = b[126]; }
@@ -480,7 +492,7 @@ namespace MusicPlayer
                 {
                     byte[] tag = ReadAt(fs, 10, size);
                     if (wholeUnsync) tag = DeUnsync(tag);
-                    ParseId3v2(tag, t, true);
+                    ParseId3v2(tag, t, true, ver, head[5]);
                 }
                 audioStart = 10 + size;
             }
@@ -1038,9 +1050,9 @@ namespace MusicPlayer
                     if (tag.Length >= 10 && Match(tag, 0, "ID3"))
                     {
                         Array.Copy(tag, full, tag.Length);
-                        ParseId3v2(full, t, true);
+                        ParseId3v2(full, t, true, tag[3], tag[5]);
                     }
-                    else ParseId3v2(tag, t, true);
+                    else ParseId3v2(tag, t, true, 0, 0);   // 无 header：保持原有「按 4 字节 ID + Be32」的既有行为
                 }
                 if (len <= 0) break;
                 p = dp + len + (len % 2);

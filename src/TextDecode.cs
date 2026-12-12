@@ -43,6 +43,14 @@ namespace MusicPlayer
             try { return Encoding.GetEncoding(cp); } catch { return null; }
         }
 
+        // 严格版：任何「落单字节/非法尾字节」都抛异常，用于乱码自愈——宽松解码会静默丢字节，
+        // 那样任何 Latin-1 文本都能被"解释"成汉字，门槛就形同虚设。
+        static Encoding SafeStrict(int cp)
+        {
+            try { return Encoding.GetEncoding(cp, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback); }
+            catch { return null; }
+        }
+
         static bool AllAscii(byte[] d, int start, int len)
         {
             for (int i = 0; i < len; i++)
@@ -194,6 +202,36 @@ namespace MusicPlayer
 
             if (cjkTrusted) return cjkText;
             return Encoding.GetEncoding(28591).GetString(d, start, len);
+        }
+
+        /// <summary>只在 GBK(cp936) 与 Big5(cp950) 之间择优：ID3v1 的 30 字节字段本身就是这两种
+        /// 原生双字节码，全量 Guess 里的 Shift-JIS / EUC-KR / 西里尔等候选只会把它抢走
+        /// （'林俊杰' 被解成韩文 '주에쌤'、'信乐团' 被解成西里尔 'РЕАЦНЕ'）。
+        /// 同分决胜：GBK 没有假名与谚文区，若 GBK 的解里出现假名/谚文即说明字节实为 Big5，改判 Big5；
+        /// 否则同分判 GBK（'梁靜茹' '刘德华' 等大量实测同分样本都是 GBK 对）。
+        /// 两个候选都拿不到分（或代码页缺失/解码异常）才回落全量 Guess，绝不回落 Latin-1。</summary>
+        public static string GuessCjk(byte[] d, int start, int len)
+        {
+            if (d == null || len <= 0 || start < 0 || start + len > d.Length) return "";
+            Init();
+            string a = Decode(gbk, d, start, len);      // cp936
+            string b = Decode(big5, d, start, len);     // cp950
+            int sa = a == null ? int.MinValue : Score(a);
+            int sb = b == null ? int.MinValue : Score(b);
+            if (sa <= 0 && sb <= 0) return Guess(d, start, len);
+            if (sa != sb) return sa > sb ? a : b;
+            return HasKanaOrHangul(a) ? b : a;
+        }
+
+        static bool HasKanaOrHangul(string s)
+        {
+            if (s == null) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0xAC00 && c <= 0xD7AF)) return true;
+            }
+            return false;
         }
 
         /// <summary>西里尔假设的音系证明（只用于 cp1251/cp1255 冲突区）：俄语元音字母占全部西里尔字母
@@ -369,7 +407,8 @@ namespace MusicPlayer
             return score;
         }
 
-        /// <summary>修复「UTF-8 字节被当作 Latin-1 / GBK 解码」造成的乱码。</summary>
+        /// <summary>修复「UTF-8 字节被当作 Latin-1 / GBK 解码」造成的乱码；对「GBK/Big5 字节被当作
+        /// Latin-1 解码」的老乱码再走一次受限的 ReviveCjk 自愈。</summary>
         public static string Fix(string s)
         {
             if (string.IsNullOrEmpty(s)) return s;
@@ -380,21 +419,51 @@ namespace MusicPlayer
                 if (c >= 0x80 && c <= 0xFF) { high++; continue; }
                 if (c >= 0x100) return s;      // 已经是正常的多字节文字，不需要修复
             }
-            if (high < 2) return s;
+            if (high < 2) return s;            // 纯 ASCII 或只有一个重音字符：不介入
+            byte[] raw = new byte[s.Length];
+            for (int i = 0; i < s.Length; i++) raw[i] = (byte)s[i];   // 上面已保证全 <=0xFF
             try
             {
                 // 把每个字符当作一个字节还原，再按 UTF-8 严格解码
-                byte[] raw = new byte[s.Length];
-                for (int i = 0; i < s.Length; i++)
-                {
-                    if (s[i] > 0xFF) return s;
-                    raw[i] = (byte)s[i];
-                }
                 string fixedText = new UTF8Encoding(false, true).GetString(raw);
                 if (ScoreBase(fixedText) > ScoreBase(s) + 2) return fixedText;
             }
             catch { }
-            return s;
+            return ReviveCjk(s, raw);
+        }
+
+        // 乱码自愈（辅修）：老版本按 Latin-1 硬解 ID3v1，把 GBK/Big5 字节存成了 "ÁÖ¿¡½Ü" 这类串。
+        // 门槛刻意收得很紧——宁可漏修，也不许把本来正常的 Latin-1 文本（café / naïve / Grüße）改坏：
+        //   1) 高位字节(>=0x80) >=2 个，且占全串 >=60%（真实 Latin-1 词的高位占比远低于此）；
+        //   2) cp936 / cp950 必须「严格」解码成功（落单字节即抛异常→否决，如 0xD6 落单）；
+        //   3) 解出的汉字 >=2 个，且占非空白字符 >=60%（"Grüße" 只解出 1 个汉字，必被否）；
+        //   4) Score 比现状高 >=4 分。四条全过才采纳，否则原样返回。
+        static string ReviveCjk(string s, byte[] raw)
+        {
+            int high = 0;
+            for (int i = 0; i < s.Length; i++) if (s[i] >= 0x80) high++;
+            if (high < 2 || high * 10 < s.Length * 6) return s;
+            Encoding[] cand = new Encoding[] { SafeStrict(936), SafeStrict(950) };
+            string best = null;
+            int bestScore = int.MinValue;
+            for (int i = 0; i < cand.Length; i++)
+            {
+                string t = Decode(cand[i], raw, 0, raw.Length);
+                if (t == null) continue;
+                int han = 0, ns = 0;
+                for (int k = 0; k < t.Length; k++)
+                {
+                    char c = t[k];
+                    if (char.IsWhiteSpace(c)) continue;
+                    ns++;
+                    if (c >= 0x4E00 && c <= 0x9FFF) han++;
+                }
+                if (han < 2 || han * 10 < ns * 6) continue;
+                int sc = Score(t);
+                if (sc > bestScore) { bestScore = sc; best = t; }
+            }
+            if (best == null) return s;
+            return bestScore >= Score(s) + 4 ? best : s;
         }
 
         /// <summary>整理空白与控制字符（不改变文字内容）。</summary>

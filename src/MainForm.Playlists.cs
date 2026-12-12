@@ -25,6 +25,9 @@ namespace MusicPlayer
         // 只有在这种前提下，保存失败时丢掉 config.json 里的内嵌旧副本才是安全的。
         bool playlistsDiskTrusted;
 
+        // 音频文件多选对话框的过滤器：唯一一份，曲库「添加文件」与歌单「从文件添加」共用
+        const string AudioFileFilter = "音频文件|*.mp3;*.wav;*.wma;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.opus;*.aif;*.aiff;*.ape;*.wv;*.mp4;*.mka|所有文件|*.*";
+
         // 歌单文件读取器：与 Config.cs 内 PlaylistStore 的私有 ReadDocument 同构，
         // 复用其 internal 的 PlaylistStore.ReadPlaylists，供「只读主文件」策略使用。
         static bool ReadPlaylistFile(object document, out List<PlaylistDef> entries)
@@ -327,6 +330,18 @@ namespace MusicPlayer
                     {
                         if (e.Button == MouseButtons.Right) ShowPlaylistMenu((Control)s, Convert.ToString(((Control)s).Tag));
                     };
+                    // v2.1.0：资源管理器把文件/文件夹拖到这个歌单按钮上 → 直接加入本歌单
+                    b.AllowDrop = true;
+                    b.DragEnter += delegate(object s, DragEventArgs e)
+                    {
+                        e.Effect = (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                            ? DragDropEffects.Copy : DragDropEffects.None;
+                    };
+                    b.DragDrop += delegate(object s, DragEventArgs e)
+                    {
+                        Control c = s as Control;
+                        DragFilesToPlaylist(c == null ? null : Convert.ToString(c.Tag), e.Data);
+                    };
                     // 计数以歌单自身为准（不以「在曲库里」为前提）；当前歌单额外标出不在曲库的数量
                     string count = pd.Paths.Count + " 首";
                     if (string.Equals(pd.Name, activePlaylistName, StringComparison.Ordinal))
@@ -388,37 +403,76 @@ namespace MusicPlayer
         // 菜单里的操作一律等菜单完全关闭后再执行：
         // 删除歌单会重建侧边栏（释放按钮），若在菜单项点击事件里同步执行，
         // 会把「正在关闭的菜单」的锚点控件一起释放，导致偶发崩溃 / 菜单卡住。
+        //
+        // v2.1.0 修复（「点删除歌单连确认框都不出现、无任何提示」）：动作投递不再依赖 Closed。
+        // 旧结构把动作排在 Closed 里，Closed 一旦在投递之前被中断（释放那步抛出任何未被捕获的异常），
+        // 动作就永远不入队，症状正是「点了没反应、也没有提示」。现在由每个菜单项自己的 Click 投递，
+        // Closed 只负责菜单寿命；投递/执行/释放三处的异常全部写进 MusicPlayer.error.log，不再静默。
         void ShowPlaylistMenu(Control anchor, string name)
         {
             if (string.IsNullOrEmpty(name)) return;
             string target = name;
-            Action pending = null;
 
             ContextMenuStrip m = new ContextMenuStrip();
             m.BackColor = T.Panel;
             m.ForeColor = T.Text;
             m.Font = T.BaseFont;
-            m.Items.Add("用当前列表更新此歌单", null, delegate { pending = delegate { ReplacePlaylistWithView(target); }; });
-            m.Items.Add("把选中歌曲加入此歌单", null, delegate { pending = delegate { AddSelectedToPlaylist(target); }; });
+            m.Items.Add("用当前列表更新此歌单", null, PostMenuClick(delegate { ReplacePlaylistWithView(target); }));
+            m.Items.Add("把选中歌曲加入此歌单", null, PostMenuClick(delegate { AddSelectedToPlaylist(target); }));
+            m.Items.Add("从文件添加到本歌单…", null, PostMenuClick(delegate { AddFilesToPlaylist(target); }));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("重命名…", null, delegate { pending = delegate { RenamePlaylist(target); }; });
-            m.Items.Add("删除歌单", null, delegate { pending = delegate { DeletePlaylist(target); }; });
+            m.Items.Add("重命名…", null, PostMenuClick(delegate { RenamePlaylist(target); }));
+            m.Items.Add("删除歌单", null, PostMenuClick(delegate { DeletePlaylist(target); }));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("导出为 m3u…", null, delegate { pending = delegate { ExportPlaylistByName(target); }; });
+            m.Items.Add("导出为 m3u…", null, PostMenuClick(delegate { ExportPlaylistByName(target); }));
 
             m.Closed += delegate
             {
-                Action act = pending;
-                pending = null;
                 // 崩溃修复（v2.0.1）：不能在 Closed 里同步 Dispose。Closed 返回后 WinForms
                 // 仍在 ToolStripDropDown.OnItemClicked / SetVisibleCore 里访问这个下拉框，
                 // 同步释放必抛 ObjectDisposedException（黄图标错误框）。改为投递释放。
-                MenuLifetime.ReleaseLater(this, m);
-                if (act == null) return;
-                try { BeginInvoke((MethodInvoker)delegate { act(); }); }
-                catch { }
+                // v2.1.0：这里只管菜单寿命；释放失败也只记日志，绝不阻断菜单项动作（动作已在 Click 投递）。
+                try { MenuLifetime.ReleaseLater(this, m); }
+                catch (Exception ex) { LogQuiet("歌单菜单释放失败", ex); }
             };
             m.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        // 把菜单项动作包成「点击后延迟执行」的处理器
+        EventHandler PostMenuClick(Action act)
+        {
+            return delegate(object s, EventArgs e) { PostMenuAction(act); };
+        }
+
+        // 动作仍然必须延迟：BeginInvoke 的回调在当前这条消息（菜单项点击 → 菜单关闭 → Closed）全部
+        // 处理完之后才执行。所以动作里的 RebuildPlaylistNav() 释放锚点按钮时，菜单自己的消息处理已经
+        // 结束，不会重蹈「菜单挂在被释放的按钮上」的旧问题；同时动作不再依赖 Closed 是否触发。
+        void PostMenuAction(Action act)
+        {
+            if (act == null) return;
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        try { act(); }
+                        catch (Exception ex) { LogQuiet("歌单菜单动作执行失败", ex); }
+                    });
+                    return;
+                }
+            }
+            catch (Exception ex) { LogQuiet("歌单菜单动作投递失败", ex); }
+            // 窗口正在关闭、句柄已销毁：退化为应用级空闲回调，保证动作不会凭空消失
+            EventHandler idle = null;
+            idle = delegate
+            {
+                Application.Idle -= idle;
+                try { act(); }
+                catch (Exception ex) { LogQuiet("歌单菜单动作（空闲回调）执行失败", ex); }
+            };
+            try { Application.Idle += idle; }
+            catch (Exception ex) { LogQuiet("歌单菜单动作（空闲回调）挂接失败", ex); }
         }
 
         void NewPlaylist()
@@ -515,6 +569,142 @@ namespace MusicPlayer
                 ApplyFilter();
             }
             SetStatus(string.Format("已把 {0} 首加入歌单「{1}」", added, name));
+        }
+
+        // ============ v2.1.0：在歌单内直接从文件选择歌曲加载 ============
+        // 旧版只能把「当前列表里已选中的行」加入歌单；全程序唯一的文件多选对话框只写曲库（allTracks），
+        // 从不写 pd.Paths。这里补一条独立入口：直接挑文件 → 只写歌单，不经过曲库。
+        void AddFilesToPlaylist(string name)
+        {
+            if (!CanImport()) return;
+            PlaylistDef pd = settings.FindPlaylist(name);
+            if (pd == null)
+            {
+                LogQuiet("AddFilesToPlaylist 找不到歌单：" + name, null);
+                RebuildPlaylistNav();
+                SetStatus("歌单「" + (name ?? "") + "」已不存在，已刷新歌单列表");
+                return;
+            }
+            List<string> files;
+            using (var dialog = new OpenFileDialog())
+            {
+                dialog.Title = "把音乐文件加入歌单「" + name + "」";
+                dialog.Multiselect = true;
+                dialog.Filter = AudioFileFilter;   // 与「添加文件」同一套过滤器（见 AudioFileFilter）
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    SetStatus("已取消从文件添加歌曲");
+                    return;
+                }
+                files = new List<string>(dialog.FileNames);
+            }
+            AddPathsToPlaylist(name, files, "从文件添加");
+        }
+
+        // 把一批磁盘路径加入歌单（对话框与拖放共用）：只写歌单自己的 Paths/Entries/Hashes，不写曲库。
+        // v2.1.0（用户决策：选中文件后秒回，标签稍后刷新）：UI 线程只做路径级记账 ——
+        // Library.MakeTrack 只取路径/扩展名/大小/修改时间，不读标签；标签交给既有后台机制
+        // QueuePlaylistTagFill 回填（ThreadPool + tagFillToken 取消 + 每 64 首 BeginInvoke 回 UI）。
+        void AddPathsToPlaylist(string name, List<string> inputs, string action)
+        {
+            if (inputs == null || inputs.Count == 0) return;
+            PlaylistDef pd = settings.FindPlaylist(name);
+            if (pd == null)
+            {
+                LogQuiet("AddPathsToPlaylist 找不到歌单：" + name, null);
+                RebuildPlaylistNav();
+                SetStatus("歌单「" + (name ?? "") + "」已不存在，已刷新歌单列表");
+                return;
+            }
+
+            // 拖进来的目录按现有文件夹规则展开（与「从文件夹导入为歌单…」一致）
+            var all = new List<string>(inputs);
+            for (int i = 0; i < inputs.Count; i++)
+            {
+                string dir = inputs[i];
+                if (dir == null || !Directory.Exists(dir)) continue;
+                try { all.AddRange(Library.CollectFiles(new List<string> { dir }, settings, null, null, null)); }
+                catch (Exception ex) { LogQuiet("展开拖入的文件夹失败", ex); }
+            }
+
+            HashSet<string> have = new HashSet<string>(pd.Paths, StringComparer.OrdinalIgnoreCase);
+            List<string> previousPaths = new List<string>(pd.Paths);    // 保存失败时回滚用
+            int added = 0;
+            int skipped = 0;
+            for (int i = 0; i < all.Count; i++)
+            {
+                string path = TrackImport.PathKey(all[i]);
+                if (string.IsNullOrEmpty(path)) { skipped++; continue; }
+                bool audio = false;
+                try { audio = File.Exists(path) && TagReader.IsAudio(path, settings.Extensions); }
+                catch (Exception ex) { LogQuiet("校验加入歌单的文件失败：" + path, ex); audio = false; }
+                if (!audio) { skipped++; continue; }
+                if (!have.Add(path)) { skipped++; continue; }   // 去重（OrdinalIgnoreCase，与既有歌单操作一致）
+                Track t = Library.MakeTrack(path);              // 只取基础信息，不读标签（读标签在后台）
+                pd.Paths.Add(path);
+                // FromTrack 里 Tags = t.TagsLoaded && !t.TagsFailed；这里的 track 从未读过标签，
+                // 所以 entry.Tags=false，正是「未取标签，等后台补」的状态（ApplyTo 不会置 TagsLoaded）
+                pd.SetEntry(path, PlaylistEntry.FromTrack(t));
+                if (!string.IsNullOrEmpty(t.Hash)) pd.SetHash(path, t.Hash);
+                // 与 BuildPlaylistTracks 共用同一个 Track 对象：后台补标签只需按路径找到它，
+                // 不必为「刚加入的曲目」另造一套索引（同一路径全程序只有这一个 Track 实例）
+                detachedTracks[path] = t;
+                added++;
+            }
+            pd.Touch();
+
+            if (added == 0)
+            {
+                SetStatus("没有可加入的歌曲" + (skipped > 0 ? "（" + skipped + " 项无法读取、不支持或已在歌单里）" : ""));
+                return;
+            }
+            if (!SavePlaylists())
+            {
+                // 回滚：撤掉这次新加的路径与自带信息，内存与磁盘保持一致（绝不显示「已加入」）
+                pd.Paths = previousPaths;
+                pd.DropHashesExcept(pd.Paths);
+                pd.DropEntriesExcept(pd.Paths);
+                pd.Touch();
+                settings.Save(configPath);
+                RebuildPlaylistNav();
+                if (string.Equals(activePlaylistName, name, StringComparison.Ordinal))
+                {
+                    RefreshActivePaths();
+                    ApplyFilter();
+                }
+                ShowPlaylistSaveFailed(action, "这 " + added + " 首歌曲没有加入歌单「" + name + "」。");
+                return;
+            }
+            settings.Save(configPath);
+            RebuildPlaylistNav();
+            if (string.Equals(activePlaylistName, name, StringComparison.Ordinal))
+            {
+                RefreshActivePaths();
+                ApplyFilter();
+            }
+            SetStatus(string.Format("已从文件加入 {0} 首到歌单「{1}」，正在读取标签…{2}", added, name,
+                skipped > 0 ? "（" + skipped + " 项无法读取、不支持或已在歌单里）" : ""));
+            // 后台批量补标签：复用既有 QueuePlaylistTagFill —— 它按 pd.Paths 找出 detachedTracks 里
+            // 尚未 TagsLoaded 的曲目，ThreadPool 里读标签、每 64 首回 UI、收尾 SavePlaylists。
+            // 取消靠 tagFillToken（切歌单/改筛选/删歌单/重命名都会自增）。
+            // 当前歌单不必再排：上面的 ApplyFilter 末尾已经排了一次（见 MainForm.cs 的 ApplyFilter）。
+            if (!string.Equals(activePlaylistName, name, StringComparison.Ordinal)) QueuePlaylistTagFill(pd);
+        }
+
+        // 资源管理器拖到侧边栏歌单按钮上：与对话框入口完全共用 AddPathsToPlaylist
+        void DragFilesToPlaylist(string name, IDataObject data)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                SetStatus("请把文件拖到某个歌单按钮上");
+                return;
+            }
+            if (!CanImport()) return;
+            string[] files = null;
+            try { files = data == null ? null : (string[])data.GetData(DataFormats.FileDrop); }
+            catch (Exception ex) { LogQuiet("读取拖放文件失败", ex); }
+            if (files == null || files.Length == 0) return;
+            AddPathsToPlaylist(name, new List<string>(files), "拖放加入歌单");
         }
 
         void RemoveSelectedFromPlaylist()
@@ -628,15 +818,32 @@ namespace MusicPlayer
             settings.Save(configPath);
             RebuildPlaylistNav();
             UpdateStatus();
+            // v2.1.0：重命名后作废上一轮后台补标签（旧任务不得继续回填/写盘），再按新状态重新排队，
+            // 否则一次重命名会把「刚加入的曲目」的标签补全打断且不会自动恢复。
+            tagFillToken++;
+            QueuePlaylistTagFill(pd);
             SetStatus("歌单已重命名：" + nn);
         }
 
         void DeletePlaylist(string name)
         {
             PlaylistDef pd = settings.FindPlaylist(name);
-            if (pd == null) return;
+            if (pd == null)
+            {
+                // v2.1.0：不再静默返回。侧边栏按钮的 Tag 指向的名字在歌单数据里找不到时
+                //（改名失败、外部改了歌单文件、侧边栏未刷新），用户只会看到「点了没反应」。
+                // 这里给可见提示并重建导航，让侧边栏与实际数据重新对齐。
+                LogQuiet("DeletePlaylist 找不到歌单：" + name, null);
+                RebuildPlaylistNav();
+                SetStatus("歌单「" + name + "」已不存在，已刷新歌单列表");
+                return;
+            }
             if (MessageBox.Show(this, "删除歌单「" + name + "」？（不会删除音乐文件）", "删除歌单",
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            {
+                SetStatus("已取消删除歌单");
+                return;
+            }
 
             // 先取消该歌单的筛选，避免删除后列表还停留在已经不存在的歌单上
             bool wasActive = string.Equals(activePlaylistName, name, StringComparison.Ordinal);
@@ -1073,7 +1280,7 @@ namespace MusicPlayer
                     owner.BeginInvoke((MethodInvoker)delegate
                     {
                         try { if (!menu.IsDisposed) menu.Dispose(); }
-                        catch { }
+                        catch (Exception ex) { MainForm.LogQuiet("菜单释放失败（BeginInvoke 投递）", ex); }
                     });
                     return;
                 }
@@ -1088,10 +1295,10 @@ namespace MusicPlayer
             {
                 Application.Idle -= idle;
                 try { if (!menu.IsDisposed) menu.Dispose(); }
-                catch { }
+                catch (Exception ex) { MainForm.LogQuiet("菜单释放失败（空闲回调）", ex); }
             };
             try { Application.Idle += idle; }
-            catch { }
+            catch (Exception ex) { MainForm.LogQuiet("菜单释放失败（挂接空闲回调）", ex); }
         }
     }
 
