@@ -81,10 +81,13 @@
 曲库与歌单默认**不写在程序目录**，而是放在用户目录（可在设置里改到网盘 / 同步目录）：
 
     %LOCALAPPDATA%\LightMusicPlayer\library.json      「全部歌曲」的曲库列表（含已计算的 SHA256 校验）
-    %LOCALAPPDATA%\LightMusicPlayer\playlists.json    自建歌单（含已计算的 SHA256 校验）
+    %LOCALAPPDATA%\LightMusicPlayer\playlists\        自建歌单文件夹（每个歌单一个独立 JSON，含已计算的 SHA256 校验）
 
 曲库、歌单和设置更新时会保留上一份有效的 `.bak` 备份。保存失败会明确提示而不是假装成功，删除失败会回滚到原状；
-歌单文件损坏时会弹窗说明并保留一份损坏文件的副本，不会静默改用备份。设置文件还会保存上次播放的歌曲和进度。
+每个歌单文件独立保存、互不影响：某个歌单 JSON 损坏时会弹窗说明并跳过它，不会自动改用 .bak、也不会影响其它歌单。
+从旧版升级时，合并的 `playlists.json`（或 config 内嵌的更早版本歌单）会在首次启动时无损迁移为每歌单独立 JSON；
+旧合并文件保留为 `playlists.json.pre-v4-<时间>`（连同原有 `.bak`），旧版自定义歌单文件则迁移到它旁边的 `playlists` 子目录。
+设置文件还会保存上次播放的歌曲和进度。
 如果旧版已经丢失了曲库记录，可以在「全部歌曲」中使用「更多 → 重新读取文件夹」重新导入配置目录里的音乐，单独导入的文件也可重新添加。
 
 ### 安装版（MusicPlayer-Setup-2.1.1.exe）
@@ -223,8 +226,9 @@
   歌单视图内列表右键「从文件添加到「当前歌单」…」、右上角「更多」里的「从文件添加到「当前歌单」…」（当前查看歌单时显示）；
   自动去重、不经过曲库，保存失败会回滚
 * 添加时标签在后台读取：一次选中大量文件，界面也会立刻返回，歌名与艺人稍后自动补上
-* 歌单文件默认在 `%LOCALAPPDATA%\LightMusicPlayer\playlists.json`（**不放在程序目录**）；
-  可在 设置 → 常规 →「歌单文件位置」改为任意路径（例如网盘 / 同步目录），留空即恢复默认
+* 每个歌单保存为歌单文件夹中的一个独立 JSON（默认 `%LOCALAPPDATA%\LightMusicPlayer\playlists\`，**不放在程序目录**）；
+  歌单之间、歌单与曲库之间互不影响。可在 设置 → 常规 →「歌单文件夹」改为任意目录（例如网盘 / 同步目录），留空即恢复默认。
+  从旧版升级时，合并的 `playlists.json` 会自动迁移到该文件夹，旧文件保留为 `playlists.json.pre-v4-<时间>`；旧版自定义文件会迁移到它旁边的 `playlists` 子目录
 * 「全部歌曲」的曲库列表同样独立保存，默认 `%LOCALAPPDATA%\LightMusicPlayer\library.json`，
   可在 设置 → 常规 →「曲库文件位置」自定义；换到已有内容的文件时会加载它，否则把当前曲库写过去
 
@@ -341,7 +345,7 @@ System.Windows.Forms 与 Windows.Media（WinRT），没有任何第三方 DLL。
 
 ## 十、源码文件对照
 
-    Config.cs        极简 JSON 读写 + 设置项定义（含歌词设置）、歌单文件与曲库文件的独立存储
+    Config.cs        极简 JSON 读写 + 设置项定义（含歌词设置）、每歌单独立 JSON 存储与旧版合并文件迁移
     DataFiles.cs     原子写入（临时文件 + 旧文件校验 + 替换）与 .bak 备份、BOM 感知读取、严格 JSON 语法读取器
     Tags.cs          音频标签解析：ID3v1/v2、FLAC、Vorbis/Opus、MP4/M4A、WAV、
                      ASF/WMA、AIFF、APEv2，含内嵌歌词（全部手写，无第三方库）

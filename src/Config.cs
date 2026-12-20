@@ -166,6 +166,8 @@ namespace MusicPlayer
         public Dictionary<string, PlaylistEntry> Entries = new Dictionary<string, PlaylistEntry>(StringComparer.OrdinalIgnoreCase);
         // 内容变更计数：只用于界面缓存失效，不参与序列化
         public int Revision;
+        // 当前运行期对应的独立歌单 JSON 文件名（不写入歌单文件 / 设置）
+        public string FileName = "";
 
         public PlaylistDef() { }
         public PlaylistDef(string name) { Name = name; }
@@ -295,7 +297,8 @@ namespace MusicPlayer
         public int DataVersion = 0;
         public string ActivePlaylist = "";         // 空 = 全部歌曲
         public bool CheckUpdateOnStart = true;     // 启动后自动检查新版本
-        public string PlaylistFile = "";           // 空 = 默认位置（不放在程序目录里）
+        public string PlaylistFile = "";           // 旧版单文件位置（仅用于升级迁移，新版本不再写入）
+        public string PlaylistDir = "";             // 歌单文件夹；空 = 默认位置（每个歌单一个 JSON）
         public string LibraryFile = "";            // 曲库（全部歌曲）保存位置；空 = 默认位置
         public List<string> LyricsDirs = new List<string>();   // 额外的 .lrc 搜索目录
         public List<string> Folders = new List<string>();
@@ -425,6 +428,7 @@ namespace MusicPlayer
             s.ActivePlaylist = Json.GetStr(d, "activePlaylist", "");
             s.CheckUpdateOnStart = Json.GetBool(d, "checkUpdate", true);
             s.PlaylistFile = Json.GetStr(d, "playlistFile", "");
+            s.PlaylistDir = Json.GetStr(d, "playlistDir", "");
             s.LibraryFile = Json.GetStr(d, "libraryFile", "");
             s.LyricsDirs = Json.GetStrList(d, "lyricsDirs");
             settings = s;
@@ -448,7 +452,7 @@ namespace MusicPlayer
                     case "lyricsLocked": case "lyricsX": case "lyricsY": case "lyricsW": case "lyricsH":
                     case "winX": case "winY": case "winW": case "winH": case "miniAuto": case "miniIdle":
                     case "miniCorner": case "miniX": case "miniY": case "lastTrack": case "lastPos":
-                    case "dataVersion": case "activePlaylist": case "checkUpdate": case "playlistFile": case "libraryFile":
+                    case "dataVersion": case "activePlaylist": case "checkUpdate": case "playlistFile": case "playlistDir": case "libraryFile":
                         if (field.Value is List<object> || field.Value is Dictionary<string, object>) return false;
                         break;
                 }
@@ -476,8 +480,8 @@ namespace MusicPlayer
             return null;
         }
 
-        // 歌单默认存在用户目录，避免散落在程序文件夹（便携包解压到哪里都不会被写脏）
-        public string ResolvePlaylistFile()
+        // 旧版单文件歌单的位置（仅升级迁移时作为来源；歌单默认在用户目录，不写程序文件夹）
+        public string ResolveLegacyPlaylistFile()
         {
             string f = PlaylistFile;
             if (!string.IsNullOrEmpty(f))
@@ -490,6 +494,31 @@ namespace MusicPlayer
                 catch { }
             }
             return PlaylistStore.DefaultPath;
+        }
+
+        // 每个歌单一个独立 JSON 的文件夹；旧版自定义单文件会迁移到它旁边的 playlists 子目录。
+        public string ResolvePlaylistDir()
+        {
+            string d = PlaylistDir;
+            if (!string.IsNullOrEmpty(d))
+            {
+                try
+                {
+                    if (Path.IsPathRooted(d)) return d;
+                    return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, d);
+                }
+                catch { }
+            }
+            if (!string.IsNullOrEmpty(PlaylistFile))
+            {
+                try
+                {
+                    string parent = Path.GetDirectoryName(ResolveLegacyPlaylistFile());
+                    if (!string.IsNullOrEmpty(parent)) return Path.Combine(parent, PlaylistStore.PlaylistsFolderName);
+                }
+                catch { }
+            }
+            return PlaylistStore.DefaultPlaylistsDir;
         }
 
         // 曲库（全部歌曲）默认也放在用户目录，不写进程序文件夹
@@ -560,6 +589,7 @@ namespace MusicPlayer
                 d["activePlaylist"] = ActivePlaylist;
                 d["checkUpdate"] = CheckUpdateOnStart;
                 d["playlistFile"] = PlaylistFile;
+                d["playlistDir"] = PlaylistDir;
                 d["libraryFile"] = LibraryFile;
                 d["lyricsDirs"] = LyricsDirs;
                 return DataFiles.Save<Settings>(file, Json.Encode(d), ReadDocument);
@@ -570,10 +600,14 @@ namespace MusicPlayer
         public static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
     }
 
-    // ============ 歌单文件（独立于程序目录，路径可自定义） ============
+    // ============ 歌单存储（v4：每个歌单一个独立 JSON 文件；旧合并文件只用于升级迁移） ============
     public static class PlaylistStore
     {
-        public const string FileName = "playlists.json";
+        public const string FileName = "playlists.json"; // 旧版合并文件，仅用于升级迁移与兼容读取
+        public const string PlaylistsFolderName = "playlists";
+        public const string MarkerFileName = ".playlists-v4";
+        public const int SingleFileVersion = 4;
+        public const int LegacyFileVersion = 3;
 
         public static string DefaultDir
         {
@@ -587,8 +621,12 @@ namespace MusicPlayer
             }
         }
 
+        public static string DefaultPlaylistsDir { get { return Path.Combine(DefaultDir, PlaylistsFolderName); } }
+
+        // 旧版合并文件位置（迁移来源，也兼容测试与旧数据）
         public static string DefaultPath { get { return Path.Combine(DefaultDir, FileName); } }
 
+        // ---------- 旧版合并格式（兼容读取；Save 保留给旧数据和测试） ----------
         public static List<PlaylistDef> Load(string file)
         {
             List<PlaylistDef> entries;
@@ -620,25 +658,32 @@ namespace MusicPlayer
             var result = new List<PlaylistDef>(records.Count);
             foreach (object record in records)
             {
-                Dictionary<string, object> fields = Json.AsObj(record);
-                object name, tracks, hashes;
-                if (fields == null || !fields.TryGetValue("name", out name) || string.IsNullOrEmpty(name as string))
-                    return false;
-                if (fields.TryGetValue("tracks", out tracks) && tracks != null && !Json.IsStringArray(tracks)) return false;
-                if (fields.TryGetValue("hashes", out hashes) && hashes != null)
-                {
-                    var hashMap = Json.AsObj(hashes);
-                    if (hashMap == null) return false;
-                    foreach (object hash in hashMap.Values) if (hash != null && !(hash is string)) return false;
-                }
-                var playlist = new PlaylistDef((string)name);
-                playlist.Paths = Json.GetStrList(fields, "tracks");
-                playlist.Hashes = Json.GetStrMap(fields, "hashes");
-                // 新字段；旧文件（只有 name/tracks/hashes）没有它，同样正常读入
-                ReadEntries(fields, playlist);
+                PlaylistDef playlist;
+                if (!ReadRecord(Json.AsObj(record), out playlist)) return false;
                 result.Add(playlist);
             }
             entries = result;
+            return true;
+        }
+
+        static bool ReadRecord(Dictionary<string, object> fields, out PlaylistDef playlist)
+        {
+            playlist = null;
+            object name, tracks, hashes;
+            if (fields == null || !fields.TryGetValue("name", out name) || string.IsNullOrEmpty(name as string))
+                return false;
+            if (fields.TryGetValue("tracks", out tracks) && tracks != null && !Json.IsStringArray(tracks)) return false;
+            if (fields.TryGetValue("hashes", out hashes) && hashes != null)
+            {
+                var hashMap = Json.AsObj(hashes);
+                if (hashMap == null) return false;
+                foreach (object hash in hashMap.Values) if (hash != null && !(hash is string)) return false;
+            }
+            var p = new PlaylistDef((string)name);
+            p.Paths = Json.GetStrList(fields, "tracks");
+            p.Hashes = Json.GetStrMap(fields, "hashes");
+            ReadEntries(fields, p);
+            playlist = p;
             return true;
         }
 
@@ -684,6 +729,25 @@ namespace MusicPlayer
             return Convert.ToString(value, CultureInfo.InvariantCulture);
         }
 
+        static Dictionary<string, object> RecordJson(PlaylistDef p)
+        {
+            if (p == null || string.IsNullOrEmpty(p.Name) || p.Paths == null) return null;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["name"] = p.Name;
+            d["tracks"] = p.Paths;
+            Dictionary<string, object> hs = new Dictionary<string, object>();
+            for (int i = 0; i < p.Paths.Count; i++)
+            {
+                string path = p.Paths[i];
+                if (path == null) return null;
+                string h = p.HashOf(path);
+                if (!string.IsNullOrEmpty(h)) hs[path] = h;
+            }
+            d["hashes"] = hs;
+            d["entries"] = EntriesJson(p);
+            return d;
+        }
+
         public static bool Save(string file, List<PlaylistDef> list)
         {
             try
@@ -693,32 +757,205 @@ namespace MusicPlayer
                 {
                     foreach (PlaylistDef p in list)
                     {
-                        if (p == null || string.IsNullOrEmpty(p.Name) || p.Paths == null) return false;
-                        Dictionary<string, object> d = new Dictionary<string, object>();
-                        d["name"] = p.Name;
-                        d["tracks"] = p.Paths;
-                        // 只保存仍然存在的曲目对应的校验值，避免文件越存越大
-                        Dictionary<string, object> hs = new Dictionary<string, object>();
-                        for (int i = 0; i < p.Paths.Count; i++)
-                        {
-                            string path = p.Paths[i];
-                            if (path == null) return false;
-                            string h = p.HashOf(path);
-                            if (!string.IsNullOrEmpty(h)) hs[path] = h;
-                        }
-                        d["hashes"] = hs;
-                        // 歌单自带的曲目信息（v2.0.1）：只写仍在 tracks 里的路径
-                        d["entries"] = EntriesJson(p);
+                        Dictionary<string, object> d = RecordJson(p);
+                        if (d == null) return false;
                         arr.Add(d);
                     }
                 }
                 Dictionary<string, object> root = new Dictionary<string, object>();
-                // 3 = v2.0.1（新增 entries）。读侧不依赖版本号，旧版程序也能读新文件
-                root["version"] = 3;
+                root["version"] = LegacyFileVersion;
                 root["playlists"] = arr;
                 return DataFiles.Save<List<PlaylistDef>>(file, Json.Encode(root), ReadDocument);
             }
             catch { return false; }
+        }
+
+        // ---------- 独立歌单 JSON ----------
+        // 格式：{ "version": 4, "name": ..., "tracks": [...], "hashes": {...}, "entries": {...} }
+        static bool ReadSingleDocument(object document, out PlaylistDef entry)
+        {
+            entry = null;
+            return ReadRecord(Json.AsObj(document), out entry);
+        }
+
+        public static bool TryLoadOne(string file, out PlaylistDef entry)
+        {
+            DataFiles.FileHealth health;
+            return DataFiles.TryLoadPrimary<PlaylistDef>(file, ReadSingleDocument, out entry, out health);
+        }
+
+        public static bool SaveOne(string file, PlaylistDef p)
+        {
+            try
+            {
+                Dictionary<string, object> d = RecordJson(p);
+                if (d == null) return false;
+                d["version"] = SingleFileVersion;
+                return DataFiles.Save<PlaylistDef>(file, Json.Encode(d), ReadSingleDocument);
+            }
+            catch { return false; }
+        }
+
+        public class PlaylistLoadReport
+        {
+            public int DataFiles;
+            public List<string> DamagedFiles = new List<string>();
+            public List<string> DuplicateFiles = new List<string>();
+        }
+
+        // 读取歌单文件夹：每个 .json 独立解析，坏文件只跳过它自己，不影响其它歌单。
+        public static List<PlaylistDef> LoadDirectory(string dir, out PlaylistLoadReport report)
+        {
+            report = new PlaylistLoadReport();
+            var res = new List<PlaylistDef>();
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return res;
+            string[] files;
+            try { files = Directory.GetFiles(dir, "*.json"); }
+            catch { return res; }
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string file in files)
+            {
+                report.DataFiles++;
+                PlaylistDef pd;
+                DataFiles.FileHealth health;
+                if (DataFiles.TryLoadPrimary<PlaylistDef>(file, ReadSingleDocument, out pd, out health))
+                {
+                    if (pd == null || string.IsNullOrEmpty(pd.Name)) { report.DamagedFiles.Add(file); continue; }
+                    if (!names.Add(pd.Name)) { report.DuplicateFiles.Add(file); continue; }
+                    pd.FileName = Path.GetFileName(file);
+                    res.Add(pd);
+                }
+                else if (health == DataFiles.FileHealth.Damaged)
+                {
+                    report.DamagedFiles.Add(file);
+                }
+            }
+            return res;
+        }
+
+        public static bool HasAnyDataFiles(string dir)
+        {
+            try { return !string.IsNullOrEmpty(dir) && Directory.Exists(dir) && Directory.GetFiles(dir, "*.json").Length > 0; }
+            catch { return false; }
+        }
+
+        public static string MarkerPath(string dir) { return Path.Combine(dir, MarkerFileName); }
+
+        public static bool HasMarker(string dir)
+        {
+            try { return !string.IsNullOrEmpty(dir) && File.Exists(MarkerPath(dir)); }
+            catch { return false; }
+        }
+
+        public static bool WriteMarker(string dir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dir)) return false;
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(MarkerPath(dir), "v4" + Environment.NewLine, new UTF8Encoding(false));
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // 生成只含安全文件名字符的 JSON 文件名；重名或与已有文件冲突时自动加 (2)、(3)…
+        public static string NewFileName(string dir, string name, IEnumerable<string> reserved)
+        {
+            string baseName = SafeBaseName(name);
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (reserved != null)
+                foreach (string f in reserved)
+                    if (!string.IsNullOrEmpty(f)) used.Add(Path.GetFileName(f));
+            for (int n = 1; n < 1000; n++)
+            {
+                string candidate = (n == 1 ? baseName : baseName + " (" + n.ToString(CultureInfo.InvariantCulture) + ")") + ".json";
+                if (used.Contains(candidate)) continue;
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    try
+                    {
+                        string full = Path.Combine(dir, candidate);
+                        if (File.Exists(full) || File.Exists(full + ".bak")) continue;
+                    }
+                    catch { }
+                }
+                return candidate;
+            }
+            return "playlist-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".json";
+        }
+
+        static string SafeBaseName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) name = "playlist";
+            char[] bad = Path.GetInvalidFileNameChars();
+            StringBuilder sb = new StringBuilder(name.Length);
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                sb.Append(Array.IndexOf(bad, c) >= 0 ? '_' : c);
+            }
+            string r = sb.ToString().Trim().TrimEnd('.').Trim();
+            if (r.Length == 0) r = "playlist";
+            if (r.Length > 80) r = r.Substring(0, 80).TrimEnd();
+            if (r.Length == 0) r = "playlist";
+            string[] reserved = new string[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
+            for (int i = 0; i < reserved.Length; i++)
+                if (string.Equals(r, reserved[i], StringComparison.OrdinalIgnoreCase)) { r = "_" + r; break; }
+            return r;
+        }
+
+        // 保存一个歌单到它自己的 JSON 文件；FileName 为空或与其它歌单冲突时自动分配文件名。
+        public static bool SavePlaylistFile(string dir, PlaylistDef pd, IEnumerable<string> otherFileNames, out string error)
+        {
+            error = "";
+            if (pd == null) { error = "歌单不存在"; return false; }
+            if (string.IsNullOrEmpty(dir)) { error = "歌单目录为空"; return false; }
+            try
+            {
+                Directory.CreateDirectory(dir);
+                HashSet<string> reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (otherFileNames != null)
+                    foreach (string f in otherFileNames)
+                        if (!string.IsNullOrEmpty(f)) reserved.Add(Path.GetFileName(f));
+                string fname = pd.FileName ?? "";
+                bool valid = !string.IsNullOrEmpty(fname)
+                    && string.Equals(Path.GetFileName(fname), fname, StringComparison.Ordinal)
+                    && fname.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+                if (valid)
+                {
+                    char[] bad = Path.GetInvalidFileNameChars();
+                    for (int i = 0; i < fname.Length; i++)
+                        if (Array.IndexOf(bad, fname[i]) >= 0) { valid = false; break; }
+                }
+                if (!valid || reserved.Contains(fname))
+                    fname = NewFileName(dir, pd.Name, reserved);
+                string full = Path.Combine(dir, fname);
+                if (!SaveOne(full, pd)) { error = full; return false; }
+                pd.FileName = fname;
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        public static bool DeletePlaylistFile(string dir, PlaylistDef pd, out string error)
+        {
+            error = "";
+            if (pd == null || string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(pd.FileName)) return true;
+            string full = Path.Combine(dir, Path.GetFileName(pd.FileName));
+            try
+            {
+                if (File.Exists(full)) File.Delete(full);
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+            try
+            {
+                string backup = full + ".bak";
+                if (File.Exists(backup)) File.Delete(backup);
+            }
+            catch { }
+            return true;
         }
 
         static Dictionary<string, object> EntriesJson(PlaylistDef p)

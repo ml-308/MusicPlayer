@@ -1889,9 +1889,10 @@ namespace MusicPlayer
             if (!CanImport()) return;
             if (libraryDirty && !libraryReadFailed && !SaveLibraryNow()) return;
             string oldLibrarySetting = settings.LibraryFile;
-            string oldPlaylistSetting = settings.PlaylistFile;
+            string oldPlaylistSetting = settings.PlaylistDir;
+            string oldPlaylistLegacySetting = settings.PlaylistFile;
             string oldLibraryFile = settings.ResolveLibraryFile();
-            string oldPlaylistFile = settings.ResolvePlaylistFile();
+            string oldPlaylistDir = settings.ResolvePlaylistDir();
             SettingsForm f = new SettingsForm(settings, cache);
             if (f.ShowDialog(this) == DialogResult.OK)
             {
@@ -1903,44 +1904,31 @@ namespace MusicPlayer
                 UpdateVolumeUI();
                 UpdateModeButton();
 
-                // 歌单文件位置可能变了：重新读取并刷新侧边栏
-                string newPlFile = settings.ResolvePlaylistFile();
-                if (!string.Equals(newPlFile, oldPlaylistFile, StringComparison.OrdinalIgnoreCase))
+                // 歌单文件夹可能变了：已有数据的文件夹直接加载；新文件夹写入当前歌单并建立版本标记
+                string newPlDir = settings.ResolvePlaylistDir();
+                if (!string.Equals(newPlDir, oldPlaylistDir, StringComparison.OrdinalIgnoreCase))
                 {
-                    // Q17（用户决策）：这里同样不静默回退 .bak。备份里是上一代内容，
-                    // 静默回退会让「刚删掉的歌单」在切换位置时复活。
-                    List<PlaylistDef> existingPlaylists;
-                    DataFiles.FileHealth plHealth;
-                    bool plLoaded = DataFiles.TryLoadPrimary(newPlFile, ReadPlaylistFile, out existingPlaylists, out plHealth);
-                    if (plLoaded)
+                    bool hasStore = PlaylistStore.HasMarker(newPlDir) || PlaylistStore.HasAnyDataFiles(newPlDir);
+                    string switchError = "";
+                    bool switched = hasStore
+                        ? AdoptExistingPlaylistDirectory(newPlDir, out switchError)
+                        : SaveAllPlaylistsToDirectory(newPlDir, out switchError);
+                    if (switched)
                     {
-                        settings.Playlists = existingPlaylists;
-                        playlistsDiskTrusted = true;
-                        NormalizePlaylistPaths();
-                        settings.ClearLegacyPlaylists();
+                        settings.PlaylistFile = "";
                     }
-                    else if (plHealth == DataFiles.FileHealth.Damaged)
+                    else
                     {
-                        // 目标位置的文件是坏的：拒绝切换（不回退、不覆盖目标文件），并明确报错含路径
-                        settings.PlaylistFile = oldPlaylistSetting;
-                        ReportPlaylistTargetDamaged("切换歌单文件位置", newPlFile);
-                    }
-                    else if (PlaylistStore.Exists(newPlFile))
-                    {
-                        // 目标位置只剩上一代备份（主文件不存在）：同样不静默加载它
-                        settings.PlaylistFile = oldPlaylistSetting;
-                        SetStatus("无法切换歌单文件：目标位置只有备份文件，未自动加载（" + newPlFile + "），已保留原位置。",
-                            TimeSpan.FromSeconds(15));
-                        MessageBox.Show(this,
-                            "目标位置的歌单文件不存在，只剩备份文件，本次没有自动加载它：\n\n" + newPlFile +
-                            "\n备份：" + DataFiles.BackupPath(newPlFile) +
-                            "\n\n已保留原来的歌单文件位置。需要的话可以把备份改名为 playlists.json 后重新选择该位置。",
-                            "无法切换歌单文件", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
-                    else if (!SavePlaylists())
-                    {
-                        settings.PlaylistFile = oldPlaylistSetting;
-                        SetStatus("无法切换歌单文件，已保留原位置。", TimeSpan.FromSeconds(10));
+                        settings.PlaylistDir = oldPlaylistSetting;
+                        settings.PlaylistFile = oldPlaylistLegacySetting;
+                        SetStatus("无法切换歌单文件夹，已保留原位置。", TimeSpan.FromSeconds(12));
+                        StringBuilder sb = new StringBuilder();
+                        sb.AppendLine("无法切换到新的歌单文件夹，已保留原来的歌单位置。");
+                        sb.AppendLine();
+                        if (!string.IsNullOrEmpty(switchError)) sb.AppendLine(switchError);
+                        sb.AppendLine();
+                        sb.AppendLine("原位置：" + oldPlaylistDir);
+                        MessageBox.Show(this, sb.ToString().TrimEnd(), "无法切换歌单文件夹", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
                 }
                 if (settings.FindPlaylist(activePlaylistName) == null) activePlaylistName = "";

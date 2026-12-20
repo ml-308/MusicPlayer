@@ -21,10 +21,6 @@ namespace MusicPlayer
         bool tagFillChanged;                        // 本次补标签是否补到了新信息（决定是否写回歌单文件）
         HashSet<string> tagFillAttempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);  // 补不到标签的路径：本次运行不再重试
 
-        // 独立歌单文件本轮至少成功读过或写过一次：磁盘上确实有一代有效数据。
-        // 只有在这种前提下，保存失败时丢掉 config.json 里的内嵌旧副本才是安全的。
-        bool playlistsDiskTrusted;
-
         // 音频文件多选对话框的过滤器：唯一一份，曲库「添加文件」与歌单「从文件添加」共用
         const string AudioFileFilter = "音频文件|*.mp3;*.wav;*.wma;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.opus;*.aif;*.aiff;*.ape;*.wv;*.mp4;*.mka|所有文件|*.*";
 
@@ -38,175 +34,350 @@ namespace MusicPlayer
             return PlaylistStore.ReadPlaylists(document as List<object>, out entries);
         }
 
-        string SafePlaylistFile()
+        string SafePlaylistDir()
         {
-            try { return settings.ResolvePlaylistFile(); }
+            try { return settings.ResolvePlaylistDir(); }
             catch { return ""; }
         }
 
-        void LoadPlaylistsFromStore()
+        string SafeLegacyPlaylistFile()
         {
-            string file = SafePlaylistFile();
-            List<PlaylistDef> list;
-            DataFiles.FileHealth health;
-            // Q17（用户决策）：主文件损坏时不再静默回退 .bak。.bak 里存的是上一代内容，
-            // 静默回退等于让「刚删掉的歌单」在下次启动时复活。
-            // 这条策略只作用于歌单文件：曲库 library.json 与设置 config.json 仍走
-            // DataFiles.TryLoad（保留原有的 .bak 容错），互不影响。
-            if (DataFiles.TryLoadPrimary(file, ReadPlaylistFile, out list, out health))
-            {
-                settings.Playlists = list;
-                playlistsDiskTrusted = true;
-                settings.ClearLegacyPlaylists();
-            }
-            else if (health == DataFiles.FileHealth.Damaged)
-            {
-                ReportDamagedPlaylistFile(file);
-            }
-            NormalizePlaylistPaths();
-            if (settings.Playlists.Count > 0 && !PlaylistStore.Exists(file)) SavePlaylists();
+            try { return settings.ResolveLegacyPlaylistFile(); }
+            catch { return ""; }
         }
 
-        // 主文件损坏：明确报错（含文件位置便于自救），并保证仍能以空/备份数据继续工作、
-        // 允许用户之后覆盖保存新的一代（不删除、不覆盖原始损坏文件）。
-        void ReportDamagedPlaylistFile(string file)
+        void ShowLater(string title, string text, MessageBoxIcon icon)
         {
-            DataFiles.FileHealth backupHealth = DataFiles.Inspect<List<PlaylistDef>>(DataFiles.BackupPath(file), ReadPlaylistFile);
-            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            string kept = "";
-            string keptBackup = "";
-            string recovered = "";
-            // 1) 损坏的主文件改名留档（不删除、不覆盖原内容）：主路径变回「不存在」，
-            //    之后的保存才能正常写入新的一代（DataFiles.Save 在主文件损坏且无备份时拒绝写入）。
-            try
-            {
-                string target = file + ".damaged-" + stamp;
-                File.Move(file, target);
-                kept = target;
-            }
-            catch (Exception ex) { LogQuiet("歌单文件留档失败", ex); }
-            // 2) 备份：完好就另存一份——再成功保存一次就会用当前内容覆盖 .bak，上一代好数据会没；
-            //    损坏就同样改名留档，否则它会让之后的所有保存都被拒。
-            try
-            {
-                string backup = DataFiles.BackupPath(file);
-                if (backupHealth == DataFiles.FileHealth.Valid)
-                {
-                    string target = file + ".recovered-" + stamp;
-                    File.Copy(backup, target, false);
-                    recovered = target;
-                }
-                else if (backupHealth == DataFiles.FileHealth.Damaged)
-                {
-                    string target = backup + ".damaged-" + stamp;
-                    File.Move(backup, target);
-                    keptBackup = target;
-                }
-            }
-            catch (Exception ex) { LogQuiet("歌单备份留档失败", ex); }
-
-            string text = "歌单文件已损坏，本次没有回退到备份（备份里是上一代内容，回退会让已删除的歌单复活）：\n\n" + file;
-            if (kept.Length > 0) text += "\n\n原文件已保留（改名，未删除）：" + kept;
-            if (keptBackup.Length > 0) text += "\n原备份也已保留：" + keptBackup;
-            if (recovered.Length > 0)
-                text += "\n上一代完好内容已另存一份：" + recovered +
-                    "\n需要恢复歌单的话，可以用它覆盖 playlists.json（不恢复就直接新写一代）。";
-            if (kept.Length == 0)
-                text += "\n\n注意：无法把损坏文件改名留档，该位置可能不可写，之后的保存很可能继续失败。";
-            else
-                text += "\n\n本次以空歌单启动，之后的保存会正常写入新的一代。";
-
-            SetStatus("歌单文件损坏，已保留原文件未动：" + file, TimeSpan.FromSeconds(15));
             try
             {
                 if (IsDisposed) return;
                 if (IsHandleCreated)
                     BeginInvoke((MethodInvoker)delegate
                     {
-                        MessageBox.Show(this, text, "歌单文件损坏", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        if (!IsDisposed) MessageBox.Show(this, text, title, MessageBoxButtons.OK, icon);
                     });
-                else MessageBox.Show(text, "歌单文件损坏", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else MessageBox.Show(text, title, MessageBoxButtons.OK, icon);
             }
-            catch (Exception ex) { LogQuiet("歌单损坏提示失败", ex); }
+            catch (Exception ex) { LogQuiet("歌单提示失败", ex); }
         }
 
-        // 只报错、不改动目标文件：用于「设置里切换歌单文件位置」时目标文件已损坏的情形。
-        // 那里改的是用户指定的目标位置，不是当前主文件，所以不能套用上面的留档改名
-        // （在别人的目录里改名属于副作用），改为拒绝切换 + 报错，当前歌单完全不受影响。
-        void ReportPlaylistTargetDamaged(string action, string file)
+        // 旧版合并歌单文件损坏：保持原文件不动，不自动回退备份，不创建新版迁移标记，
+        // 这样用户修好或恢复 playlists.json 后重启，仍可被迁移。
+        void ReportDamagedLegacyPlaylistFile(string file)
         {
-            string text = action + "失败：目标歌单文件已损坏，本次没有加载它，也没有回退到备份"
-                + "（备份里是上一代内容，回退会让已删除的歌单复活）：\n\n" + file;
-            if (DataFiles.Inspect<List<PlaylistDef>>(DataFiles.BackupPath(file), ReadPlaylistFile) == DataFiles.FileHealth.Valid)
-                text += "\n\n备份仍然完好、未被改动：" + DataFiles.BackupPath(file) + "\n可以用它覆盖损坏的主文件。";
-            text += "\n\n已保留原来的歌单文件位置，当前歌单不受影响。";
-            SetStatus(action + "失败：目标歌单文件已损坏（" + file + "），已保留原位置。", TimeSpan.FromSeconds(15));
+            DataFiles.FileHealth backupHealth = DataFiles.Inspect<List<PlaylistDef>>(DataFiles.BackupPath(file), ReadPlaylistFile);
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("旧版歌单文件（合并的 playlists.json）已损坏，本次没有导入它，也没有自动改用备份。");
+            sb.AppendLine();
+            sb.AppendLine(file);
+            sb.AppendLine();
+            if (backupHealth == DataFiles.FileHealth.Valid)
+            {
+                sb.AppendLine("备份文件仍然完好：" + DataFiles.BackupPath(file));
+                sb.AppendLine("如需恢复，请把备份复制为 playlists.json 后重启程序；恢复成功后会按新版每歌单独立 JSON 迁移。");
+            }
+            else
+            {
+                sb.AppendLine("未找到可用的旧版备份。");
+            }
+            sb.AppendLine();
+            sb.AppendLine("原文件保持不动，其它歌单不受影响。");
+            SetStatus("旧版歌单文件损坏，已保留原文件未动：" + file, TimeSpan.FromSeconds(15));
+            ShowLater("旧版歌单文件损坏", sb.ToString().TrimEnd(), MessageBoxIcon.Warning);
+        }
+
+        void ArchiveLegacyPlaylistFile(string file)
+        {
             try
             {
-                if (IsDisposed) return;
-                MessageBox.Show(this, text, "歌单文件损坏", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return;
+                string target = file + ".pre-v4-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                if (!File.Exists(target)) File.Move(file, target);
             }
-            catch (Exception ex) { LogQuiet("歌单损坏提示失败", ex); }
+            catch (Exception ex) { LogQuiet("归档旧版歌单文件失败", ex); }
+        }
+
+        // 把旧版歌单（合并文件或 config 内嵌）按名称去重后写入新版目录，每个歌单一个独立 JSON。
+        // 已存在的同名歌单优先，避免升级/重试时重复创建或让已删除的歌单复活。
+        internal static int ImportLegacyIntoStore(string dir, List<PlaylistDef> target, List<PlaylistDef> legacy, out string error)
+        {
+            error = "";
+            if (target == null || legacy == null) return 0;
+            HashSet<string> existingNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (PlaylistDef p in target) if (p != null && !string.IsNullOrEmpty(p.Name)) existingNames.Add(p.Name);
+            int migrated = 0;
+            foreach (PlaylistDef p in legacy)
+            {
+                if (p == null || string.IsNullOrEmpty(p.Name)) continue;
+                if (existingNames.Contains(p.Name)) continue;
+                NormalizePlaylistPaths(p);
+                p.FileName = "";
+                List<string> reserved = new List<string>();
+                foreach (PlaylistDef q in target) if (!string.IsNullOrEmpty(q.FileName)) reserved.Add(q.FileName);
+                string saveError;
+                if (PlaylistStore.SavePlaylistFile(dir, p, reserved, out saveError))
+                {
+                    target.Add(p);
+                    existingNames.Add(p.Name);
+                    migrated++;
+                }
+                else
+                {
+                    error = saveError.Length > 0 ? saveError : dir;
+                }
+            }
+            return migrated;
+        }
+
+        // 启动时加载歌单：新版每歌单独立 JSON；第一次运行先无损迁移旧版合并文件 / 旧内嵌歌单。
+        void LoadPlaylistsFromStore()
+        {
+            string dir = SafePlaylistDir();
+            string legacyFile = SafeLegacyPlaylistFile();
+            PlaylistStore.PlaylistLoadReport report;
+            List<PlaylistDef> list = PlaylistStore.LoadDirectory(dir, out report);
+            string migrationError = "";
+            if (!PlaylistStore.HasMarker(dir))
+            {
+                List<PlaylistDef> legacy = null;
+                bool legacyLoadedFromFile = false;
+                bool legacyFileExists = false;
+                bool legacyDamaged = false;
+                try { legacyFileExists = !string.IsNullOrEmpty(legacyFile) && File.Exists(legacyFile); } catch { }
+                if (legacyFileExists)
+                {
+                    DataFiles.FileHealth health;
+                    List<PlaylistDef> loadedLegacy;
+                    if (DataFiles.TryLoadPrimary(legacyFile, ReadPlaylistFile, out loadedLegacy, out health))
+                    {
+                        legacy = loadedLegacy;
+                        legacyLoadedFromFile = true;
+                    }
+                    else if (health == DataFiles.FileHealth.Damaged)
+                    {
+                        legacyDamaged = true;
+                        ReportDamagedLegacyPlaylistFile(legacyFile);
+                    }
+                    else
+                    {
+                        legacy = new List<PlaylistDef>();
+                    }
+                }
+                if (legacy == null && !legacyDamaged)
+                {
+                    // 没有可用的旧版合并文件时，才使用 config.json 里内嵌的更早版本歌单。
+                    legacy = new List<PlaylistDef>(settings.Playlists);
+                }
+
+                if (legacy != null)
+                {
+                    string importError;
+                    ImportLegacyIntoStore(dir, list, legacy, out importError);
+                    if (importError.Length > 0)
+                    {
+                        migrationError = importError;
+                    }
+                    else
+                    {
+                        bool marked = PlaylistStore.WriteMarker(dir);
+                        if (marked)
+                        {
+                            settings.ClearLegacyPlaylists();
+                            if (!string.IsNullOrEmpty(settings.PlaylistFile))
+                            {
+                                settings.PlaylistDir = dir;
+                                settings.PlaylistFile = "";
+                            }
+                            if (legacyLoadedFromFile) ArchiveLegacyPlaylistFile(legacyFile);
+                            settings.Save(configPath);
+                        }
+                        else
+                        {
+                            migrationError = PlaylistStore.MarkerPath(dir);
+                        }
+                    }
+                }
+            }
+            else if (!string.IsNullOrEmpty(settings.PlaylistFile))
+            {
+                // 已经使用新版目录格式：清掉旧设置，避免界面继续显示旧版路径。
+                settings.PlaylistDir = dir;
+                settings.PlaylistFile = "";
+                settings.Save(configPath);
+            }
+
+            settings.Playlists = list;
+            NormalizePlaylistPaths();
+            ReportPlaylistLoadIssues(report, migrationError);
+        }
+
+        void ReportPlaylistLoadIssues(PlaylistStore.PlaylistLoadReport report, string migrationError)
+        {
+            StringBuilder sb = new StringBuilder();
+            if (report != null && report.DamagedFiles.Count > 0)
+            {
+                sb.AppendLine("以下歌单文件损坏，本次已跳过（其它歌单不受影响）：");
+                for (int i = 0; i < report.DamagedFiles.Count; i++) sb.AppendLine("  " + report.DamagedFiles[i]);
+                sb.AppendLine("这些歌单的原文件保持不动；同目录的 .bak 是上一份有效备份，确认需要时可将备份复制为原文件名后重启。");
+                sb.AppendLine();
+            }
+            if (report != null && report.DuplicateFiles.Count > 0)
+            {
+                sb.AppendLine("以下歌单文件与其它文件中的歌单同名，本次已跳过：");
+                for (int i = 0; i < report.DuplicateFiles.Count; i++) sb.AppendLine("  " + report.DuplicateFiles[i]);
+                sb.AppendLine();
+            }
+            if (!string.IsNullOrEmpty(migrationError))
+            {
+                sb.AppendLine("旧歌单迁移未全部完成，本次没有移除旧版数据；下次启动会继续尝试或由旧版文件重新读取。");
+                sb.AppendLine("出错位置：" + migrationError);
+                sb.AppendLine();
+            }
+            if (sb.Length == 0) return;
+            SetStatus("部分歌单读取异常，详情见提示", TimeSpan.FromSeconds(15));
+            ShowLater("歌单读取提示", sb.ToString().TrimEnd(), MessageBoxIcon.Warning);
+        }
+
+        void ResetPlaylistRuntimeCaches()
+        {
+            playlistTracksOwner = null;
+            playlistTracksCache = null;
+            playlistTracksRevision = int.MaxValue;
+            detachedTracks.Clear();
+            tagFillAttempted.Clear();
+            tagFillChanged = false;
+            tagFillToken++;
+        }
+
+        static void NormalizePlaylistPaths(PlaylistDef definition)
+        {
+            if (definition == null) return;
+            var paths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string old in definition.Paths)
+            {
+                string path = TrackImport.PathKey(old);
+                if (path.Length == 0 || !seen.Add(path)) continue;
+                paths.Add(path);
+                string hash = definition.HashOf(old);
+                if (hash.Length > 0) definition.SetHash(path, hash);
+                // 路径规范化后，歌单自带的曲目信息也要跟着换键，否则会被当作「没有信息」丢掉
+                PlaylistEntry entry = definition.EntryOf(old);
+                if (entry != null && !string.Equals(path, old, StringComparison.OrdinalIgnoreCase))
+                    definition.SetEntry(path, entry);
+            }
+            definition.Paths = paths;
+            definition.DropHashesExcept(paths);
+            definition.DropEntriesExcept(paths);
         }
 
         void NormalizePlaylistPaths()
         {
-            foreach (PlaylistDef definition in settings.Playlists)
-            {
-                var paths = new List<string>();
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (string old in definition.Paths)
-                {
-                    string path = TrackImport.PathKey(old);
-                    if (path.Length == 0 || !seen.Add(path)) continue;
-                    paths.Add(path);
-                    string hash = definition.HashOf(old);
-                    if (hash.Length > 0) definition.SetHash(path, hash);
-                    // 路径规范化后，歌单自带的曲目信息也要跟着换键，否则会被当作「没有信息」丢掉
-                    PlaylistEntry entry = definition.EntryOf(old);
-                    if (entry != null && !string.Equals(path, old, StringComparison.OrdinalIgnoreCase))
-                        definition.SetEntry(path, entry);
-                }
-                definition.Paths = paths;
-                definition.DropHashesExcept(paths);
-                definition.DropEntriesExcept(paths);
-            }
+            foreach (PlaylistDef definition in settings.Playlists) NormalizePlaylistPaths(definition);
         }
 
-        bool SavePlaylists()
+        List<string> OtherPlaylistFileNames(PlaylistDef pd)
         {
-            string file = SafePlaylistFile();
-            if (!PlaylistStore.Save(file, settings.Playlists))
+            List<string> names = new List<string>();
+            foreach (PlaylistDef p in settings.Playlists)
+                if (!ReferenceEquals(p, pd) && p != null && !string.IsNullOrEmpty(p.FileName)) names.Add(p.FileName);
+            return names;
+        }
+
+        // 只保存一个歌单自己的 JSON，其它歌单文件完全不碰。
+        bool SavePlaylist(PlaylistDef pd)
+        {
+            string dir = SafePlaylistDir();
+            string error;
+            if (PlaylistStore.SavePlaylistFile(dir, pd, OtherPlaylistFileNames(pd), out error)) return true;
+            SetStatus("歌单「" + (pd != null ? pd.Name : "") + "」保存失败（" + (error.Length > 0 ? error : dir) + "）", TimeSpan.FromSeconds(12));
+            return false;
+        }
+
+        void ShowPlaylistSaveFailed(string action, PlaylistDef pd, string detail)
+        {
+            string dir = SafePlaylistDir();
+            string file = (pd != null && !string.IsNullOrEmpty(pd.FileName)) ? Path.Combine(dir, pd.FileName) : dir;
+            SetStatus(action + "失败：歌单文件写入失败（" + file + "）", TimeSpan.FromSeconds(12));
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(action + "失败：歌单文件无法写入。");
+            sb.AppendLine();
+            sb.AppendLine(detail);
+            sb.AppendLine();
+            sb.AppendLine("歌单文件位置：" + file);
+            sb.AppendLine();
+            sb.AppendLine("请检查该位置的写入权限或磁盘空间后重试；其它歌单不受影响。");
+            ShowLater("歌单保存失败", sb.ToString().TrimEnd(), MessageBoxIcon.Warning);
+        }
+
+        // 把一个目录已有的全部歌单写入到另一个新目录（用于设置里切换到一个空文件夹）。
+        // 目标目录本次不应已有歌单 JSON / 标记；失败时清理本次创建的文件并恢复 FileName。
+        bool SaveAllPlaylistsToDirectory(string dir, out string error)
+        {
+            error = "";
+            List<string> previousNames = new List<string>();
+            foreach (PlaylistDef p in settings.Playlists) previousNames.Add(p.FileName);
+            List<string> created = new List<string>();
+            foreach (PlaylistDef p in settings.Playlists) p.FileName = "";
+            List<string> reserved = new List<string>();
+            foreach (PlaylistDef p in settings.Playlists)
             {
-                // 保存失败：内存是唯一副本。只要本轮磁盘上曾有一代有效数据（playlistsDiskTrusted），
-                // 就立刻丢掉 config.json 里的内嵌旧副本——否则每次 settings.Save(configPath) 都会把
-                // 这份「上一代」歌单写回 config.json，下次启动一旦独立文件不可用，已删除的歌单
-                // 就会从 config.json 里复活。磁盘上仍有一代有效数据时这样做不会丢歌单。
-                if (playlistsDiskTrusted) settings.ClearLegacyPlaylists();
-                SetStatus(playlistsDiskTrusted
-                    ? "歌单保存失败（" + file + "）：本次改动只在内存里，重启后会回到上次成功保存的内容。"
-                    : "歌单保存失败（" + file + "）：歌单只存在于内存和 config.json 内嵌副本里，请检查该位置的写入权限或磁盘空间。",
-                    TimeSpan.FromSeconds(12));
+                string saveError;
+                if (!PlaylistStore.SavePlaylistFile(dir, p, reserved, out saveError))
+                {
+                    error = saveError.Length > 0 ? saveError : dir;
+                    for (int i = 0; i < created.Count; i++)
+                    {
+                        try
+                        {
+                            if (File.Exists(created[i])) File.Delete(created[i]);
+                            if (File.Exists(created[i] + ".bak")) File.Delete(created[i] + ".bak");
+                        }
+                        catch { }
+                    }
+                    for (int i = 0; i < settings.Playlists.Count && i < previousNames.Count; i++) settings.Playlists[i].FileName = previousNames[i];
+                    return false;
+                }
+                reserved.Add(p.FileName);
+                created.Add(Path.Combine(dir, p.FileName));
+            }
+            if (!PlaylistStore.WriteMarker(dir))
+            {
+                error = PlaylistStore.MarkerPath(dir);
+                for (int i = 0; i < created.Count; i++)
+                {
+                    try
+                    {
+                        if (File.Exists(created[i])) File.Delete(created[i]);
+                        if (File.Exists(created[i] + ".bak")) File.Delete(created[i] + ".bak");
+                    }
+                    catch { }
+                }
+                for (int i = 0; i < settings.Playlists.Count && i < previousNames.Count; i++) settings.Playlists[i].FileName = previousNames[i];
                 return false;
             }
-            playlistsDiskTrusted = true;
-            settings.ClearLegacyPlaylists();
             return true;
         }
 
-        // 变更点保存失败时的统一可见提示：不显示「成功」，并给出文件位置便于自救
-        void ShowPlaylistSaveFailed(string action, string detail)
+        // 采纳一个已经存在的歌单文件夹（含 marker 或歌单 JSON）。全坏 / 全重复时拒绝切换。
+        bool AdoptExistingPlaylistDirectory(string dir, out string error)
         {
-            string file = SafePlaylistFile();
-            SetStatus(action + "失败：歌单文件写入失败（" + file + "）", TimeSpan.FromSeconds(12));
-            string text = action + "失败：歌单文件无法写入。\n\n" + detail +
-                "\n\n文件位置：" + file + "\n\n请检查该位置的写入权限或磁盘空间后重试。";
-            try
+            error = "";
+            PlaylistStore.PlaylistLoadReport report;
+            List<PlaylistDef> loaded = PlaylistStore.LoadDirectory(dir, out report);
+            if (loaded.Count == 0 && (report.DamagedFiles.Count > 0 || report.DuplicateFiles.Count > 0))
             {
-                if (IsDisposed) return;
-                MessageBox.Show(this, text, "歌单保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                error = "目标歌单文件夹中没有可读取的歌单（文件损坏或同名），本次没有切换，原歌单保持不变。";
+                return false;
             }
-            catch (Exception ex) { LogQuiet("歌单保存失败提示失败", ex); }
+            settings.Playlists = loaded;
+            NormalizePlaylistPaths();
+            settings.ClearLegacyPlaylists();
+            PlaylistStore.WriteMarker(dir);
+            ResetPlaylistRuntimeCaches();
+            if (!string.IsNullOrEmpty(settings.PlaylistFile)) settings.PlaylistFile = "";
+            ReportPlaylistLoadIssues(report, "");
+            return true;
         }
 
         void ApplyLyricsDirs()
@@ -486,13 +657,13 @@ namespace MusicPlayer
             PlaylistDef pd = new PlaylistDef(name);
             AddSelectedPaths(pd);
             settings.Playlists.Add(pd);
-            if (!SavePlaylists())
+            if (!SavePlaylist(pd))
             {
                 // 没写进磁盘就不算创建：撤掉这个歌单，内存与磁盘保持一致
                 settings.Playlists.Remove(pd);
                 settings.Save(configPath);
                 RebuildPlaylistNav();
-                ShowPlaylistSaveFailed("新建歌单", "歌单「" + name + "」没有被创建。");
+                ShowPlaylistSaveFailed("新建歌单", pd, "歌单「" + name + "」没有被创建。");
                 return;
             }
             settings.Save(configPath);
@@ -544,7 +715,7 @@ namespace MusicPlayer
             AddSelectedPaths(pd);
             int added = pd.Paths.Count - before;
             if (added <= 0) { SetStatus("所选歌曲已经在歌单「" + name + "」里了"); return; }
-            if (!SavePlaylists())
+            if (!SavePlaylist(pd))
             {
                 // 回滚：撤掉这次新加的路径，内存与磁盘保持一致（不显示「已加入」）
                 pd.Paths = previousPaths;
@@ -558,7 +729,7 @@ namespace MusicPlayer
                     RefreshActivePaths();
                     ApplyFilter();
                 }
-                ShowPlaylistSaveFailed("加入歌单", "这 " + added + " 首歌曲没有加入歌单「" + name + "」。");
+                ShowPlaylistSaveFailed("加入歌单", pd, "这 " + added + " 首歌曲没有加入歌单「" + name + "」。");
                 return;
             }
             settings.Save(configPath);
@@ -658,7 +829,7 @@ namespace MusicPlayer
                 SetStatus("没有可加入的歌曲" + (skipped > 0 ? "（" + skipped + " 项无法读取、不支持或已在歌单里）" : ""));
                 return;
             }
-            if (!SavePlaylists())
+            if (!SavePlaylist(pd))
             {
                 // 回滚：撤掉这次新加的路径与自带信息，内存与磁盘保持一致（绝不显示「已加入」）
                 pd.Paths = previousPaths;
@@ -672,7 +843,7 @@ namespace MusicPlayer
                     RefreshActivePaths();
                     ApplyFilter();
                 }
-                ShowPlaylistSaveFailed(action, "这 " + added + " 首歌曲没有加入歌单「" + name + "」。");
+                ShowPlaylistSaveFailed(action, pd, "这 " + added + " 首歌曲没有加入歌单「" + name + "」。");
                 return;
             }
             settings.Save(configPath);
@@ -685,7 +856,7 @@ namespace MusicPlayer
             SetStatus(string.Format("已从文件加入 {0} 首到歌单「{1}」，正在读取标签…{2}", added, name,
                 skipped > 0 ? "（" + skipped + " 项无法读取、不支持或已在歌单里）" : ""));
             // 后台批量补标签：复用既有 QueuePlaylistTagFill —— 它按 pd.Paths 找出 detachedTracks 里
-            // 尚未 TagsLoaded 的曲目，ThreadPool 里读标签、每 64 首回 UI、收尾 SavePlaylists。
+            // 尚未 TagsLoaded 的曲目，ThreadPool 里读标签、每 64 首回 UI、收尾只保存该歌单自己的 JSON。
             // 取消靠 tagFillToken（切歌单/改筛选/删歌单/重命名都会自增）。
             // 当前歌单不必再排：上面的 ApplyFilter 末尾已经排了一次（见 MainForm.cs 的 ApplyFilter）。
             if (!string.Equals(activePlaylistName, name, StringComparison.Ordinal)) QueuePlaylistTagFill(pd);
@@ -724,7 +895,7 @@ namespace MusicPlayer
             pd.DropHashesExcept(pd.Paths);
             pd.DropEntriesExcept(pd.Paths);
             pd.Touch();
-            if (!SavePlaylists())
+            if (!SavePlaylist(pd))
             {
                 pd.Paths = previousPaths;
                 pd.Hashes = previousHashes;
@@ -734,7 +905,7 @@ namespace MusicPlayer
                 RebuildPlaylistNav();
                 RefreshActivePaths();
                 ApplyFilter();
-                ShowPlaylistSaveFailed("从歌单移除歌曲", "这 " + n + " 首没有从歌单「" + pd.Name + "」移除。");
+                ShowPlaylistSaveFailed("从歌单移除歌曲", pd, "这 " + n + " 首没有从歌单「" + pd.Name + "」移除。");
                 return;
             }
             settings.Save(configPath);
@@ -764,7 +935,7 @@ namespace MusicPlayer
             pd.Paths = ps;
             pd.Entries = entries;    // 歌单自带信息随视图重建，避免留下已移除路径的旧条目
             pd.Touch();
-            if (!SavePlaylists())
+            if (!SavePlaylist(pd))
             {
                 // 回滚：整个歌单内容退回替换前（内存与磁盘一致，不显示「已更新」）
                 pd.Paths = previousPaths;
@@ -777,7 +948,7 @@ namespace MusicPlayer
                     RefreshActivePaths();
                     ApplyFilter();
                 }
-                ShowPlaylistSaveFailed("更新歌单", "歌单「" + name + "」的内容没有更新。");
+                ShowPlaylistSaveFailed("更新歌单", pd, "歌单「" + name + "」的内容没有更新。");
                 return;
             }
             settings.Save(configPath);
@@ -804,7 +975,7 @@ namespace MusicPlayer
             pd.Name = nn;
             if (string.Equals(activePlaylistName, name, StringComparison.Ordinal)) activePlaylistName = nn;
             settings.ActivePlaylist = activePlaylistName;
-            if (!SavePlaylists())
+            if (!SavePlaylist(pd))
             {
                 pd.Name = previousName;                     // 回滚：名称与当前歌单都退回原状
                 activePlaylistName = previousActive;
@@ -812,7 +983,7 @@ namespace MusicPlayer
                 settings.Save(configPath);
                 RebuildPlaylistNav();
                 UpdateStatus();
-                ShowPlaylistSaveFailed("重命名歌单", "歌单「" + previousName + "」没有改名。");
+                ShowPlaylistSaveFailed("重命名歌单", pd, "歌单「" + previousName + "」没有改名。");
                 return;
             }
             settings.Save(configPath);
@@ -869,7 +1040,8 @@ namespace MusicPlayer
                 settings.ActivePlaylist = "";
                 activePaths = null;
             }
-            if (!SavePlaylists())
+            string deleteError;
+            if (!PlaylistStore.DeletePlaylistFile(SafePlaylistDir(), pd, out deleteError))
             {
                 // 删除没有写进磁盘：整体回滚，歌单仍在内存里（与磁盘一致），
                 // 绝不显示「已删除」，也不让「删了又回来」变成一次静默的意外。
@@ -887,7 +1059,7 @@ namespace MusicPlayer
                 RebuildPlaylistNav();
                 if (wasActive) ApplyFilter();
                 else UpdateStatus();
-                ShowPlaylistSaveFailed("删除歌单", "歌单「" + name + "」没有被删除（其它歌单不受影响）。");
+                ShowPlaylistSaveFailed("删除歌单", pd, "歌单「" + name + "」没有被删除（其它歌单不受影响）。");
                 return;
             }
             settings.Save(configPath);
@@ -1056,8 +1228,8 @@ namespace MusicPlayer
             if (tagFillChanged)
             {
                 tagFillChanged = false;
-                // 写回歌单文件（失败时 SavePlaylists 会给出可见提示，不静默当真）
-                SavePlaylists();
+                // 只写回本歌单自己的 JSON（失败时会给出可见提示，不静默当真）
+                SavePlaylist(pd);
             }
             // 时长/艺术家补齐后排序结果才准确：当前歌单仍在按列排序就重排一次
             if (sortColumn > 0 && ReferenceEquals(settings.FindPlaylist(activePlaylistName), pd)) ApplyFilter();
@@ -1204,12 +1376,12 @@ namespace MusicPlayer
             }
 
             settings.Playlists.Add(pd);
-            if (!SavePlaylists())
+            if (!SavePlaylist(pd))
             {
                 // 写文件失败必须可见：撤掉这个还没存下的歌单，不假装导入成功
                 settings.Playlists.Remove(pd);
                 UpdateEmptyState();
-                ShowPlaylistSaveFailed("导入为歌单", "导入的「" + name + "」没有创建。");
+                ShowPlaylistSaveFailed("导入为歌单", pd, "导入的「" + name + "」没有创建。");
                 return;
             }
             settings.Save(configPath);

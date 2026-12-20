@@ -12,6 +12,8 @@ internal static class CoreTests
         DataFilesTests();
         SettingsTests();
         PlaylistStoreTests();
+        PlaylistDirectoryTests();
+        PlaylistMigrationTests();
         TagCacheLyricsTests();
         PlaylistBehaviourTests();
         TextDecodeTests();
@@ -135,6 +137,19 @@ internal static class CoreTests
             s.HistoryLength = 77;
             s.SeekStep = 9;
             s.StopAfterCurrent = true;
+            string testPlaylistDir = Path.Combine(dir, "lists");
+            s.PlaylistDir = testPlaylistDir;
+            string testLegacyFile = Path.Combine(dir, "sync", "my.json");
+            s.PlaylistFile = testLegacyFile;
+
+            Settings legacyPathSettings = new Settings();
+            legacyPathSettings.PlaylistFile = testLegacyFile;
+            TestSupport.Assert(string.Equals(legacyPathSettings.ResolvePlaylistDir(),
+                Path.Combine(dir, "sync", "playlists"), StringComparison.OrdinalIgnoreCase),
+                "old custom playlist file maps to a sibling playlists folder");
+            Settings freshSettings = new Settings();
+            TestSupport.Assert(string.Equals(freshSettings.ResolvePlaylistDir(), PlaylistStore.DefaultPlaylistsDir,
+                StringComparison.OrdinalIgnoreCase), "default playlist directory");
 
             TestSupport.Assert(s.Save(file), "settings save");
             Settings l = Settings.Load(file);
@@ -151,6 +166,8 @@ internal static class CoreTests
             TestSupport.Assert(!l.MiniAuto && l.MiniIdleSeconds == 77 && !l.CheckUpdateOnStart
                 && l.ActivePlaylist == "CH" && l.DataVersion == 1 && l.SleepTimerMinutes == 15
                 && l.HistoryLength == 77 && l.SeekStep == 9 && l.StopAfterCurrent, "state settings");
+            TestSupport.Assert(l.PlaylistDir == testPlaylistDir && l.PlaylistFile == testLegacyFile,
+                "playlist folder and legacy path fields round-trip");
         }
         finally { TestSupport.DeleteDir(dir); }
         Console.WriteLine("ok settings");
@@ -215,6 +232,153 @@ internal static class CoreTests
         }
         finally { TestSupport.DeleteDir(dir); }
         Console.WriteLine("ok playlist store");
+    }
+
+    static void PlaylistDirectoryTests()
+    {
+        string root = TestSupport.NewTempDir("playlist-dir");
+        try
+        {
+            string dir = Path.Combine(root, "playlists");
+            PlaylistDef a = new PlaylistDef("A");
+            a.Paths.Add(Path.Combine(root, "Music", "a.mp3"));
+            PlaylistEntry ea = new PlaylistEntry();
+            ea.Title = "A1";
+            a.SetEntry(a.Paths[0], ea);
+            PlaylistDef b = new PlaylistDef("B");
+            b.Paths.Add(Path.Combine(root, "Music", "b.mp3"));
+            string error;
+            TestSupport.Assert(PlaylistStore.SavePlaylistFile(dir, a, new List<string>(), out error),
+                "save playlist A: " + error);
+            TestSupport.Assert(!string.IsNullOrEmpty(a.FileName)
+                && a.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase), "A gets a JSON filename");
+            List<string> reserved = new List<string>();
+            reserved.Add(a.FileName);
+            TestSupport.Assert(PlaylistStore.SavePlaylistFile(dir, b, reserved, out error),
+                "save playlist B: " + error);
+            TestSupport.Assert(!string.Equals(a.FileName, b.FileName, StringComparison.OrdinalIgnoreCase),
+                "independent files have distinct names");
+            string fileA = Path.Combine(dir, a.FileName);
+            string fileB = Path.Combine(dir, b.FileName);
+            TestSupport.Assert(File.Exists(fileA) && File.Exists(fileB), "two independent JSON files exist");
+            string jsonA = File.ReadAllText(fileA, Encoding.UTF8);
+            Dictionary<string, object> docA = Json.AsObj(Json.Decode(jsonA));
+            TestSupport.Assert(Json.GetStr(docA, "name", "") == "A", "A file contains only playlist A");
+            TestSupport.Assert(jsonA.IndexOf("b.mp3", StringComparison.Ordinal) < 0, "A file does not contain B tracks");
+
+            PlaylistStore.PlaylistLoadReport report;
+            List<PlaylistDef> loaded = PlaylistStore.LoadDirectory(dir, out report);
+            TestSupport.Assert(report.DataFiles == 2 && report.DamagedFiles.Count == 0
+                && report.DuplicateFiles.Count == 0, "directory load report is clean");
+            TestSupport.Assert(loaded.Count == 2 && loaded[0].Name == "A" && loaded[1].Name == "B",
+                "directory loads all playlists");
+            TestSupport.Assert(loaded[0].FileName == a.FileName && loaded[1].FileName == b.FileName,
+                "loaded playlists remember file names");
+            TestSupport.Assert(loaded[0].Entries.Count == 1, "entries survive independent file round-trip");
+
+            // 一个歌单文件损坏只影响它自己，另一个照常加载
+            File.WriteAllText(fileA, "{broken", new UTF8Encoding(false));
+            loaded = PlaylistStore.LoadDirectory(dir, out report);
+            TestSupport.Assert(loaded.Count == 1 && loaded[0].Name == "B", "damaged playlist does not affect others");
+            TestSupport.Assert(report.DamagedFiles.Count == 1 && report.DataFiles == 2, "damaged file is reported");
+            // 保存 B 不触碰 A 的损坏文件
+            TestSupport.Assert(PlaylistStore.SavePlaylistFile(dir, loaded[0], new List<string>(), out error),
+                "resave B: " + error);
+            TestSupport.Assert(File.ReadAllText(fileA, Encoding.UTF8) == "{broken", "saving B leaves A untouched");
+            // 删除 B 只删除 B 自己的文件
+            TestSupport.Assert(PlaylistStore.DeletePlaylistFile(dir, loaded[0], out error),
+                "delete B file: " + error);
+            TestSupport.Assert(!File.Exists(fileB) && File.Exists(fileA), "deleting B leaves A file");
+            TestSupport.Assert(!PlaylistStore.HasMarker(dir), "marker is not created automatically");
+            TestSupport.Assert(PlaylistStore.WriteMarker(dir) && PlaylistStore.HasMarker(dir), "marker write/check");
+        }
+        finally { TestSupport.DeleteDir(root); }
+        Console.WriteLine("ok playlist directory isolation");
+    }
+
+    static void PlaylistMigrationTests()
+    {
+        string root = TestSupport.NewTempDir("playlist-migration");
+        try
+        {
+            // 真实旧数据可能还是 version 1（只有 name / tracks，没有 hashes / entries）。
+            string v1File = Path.Combine(root, "legacy-v1.json");
+            Dictionary<string, object> v1Playlist = new Dictionary<string, object>();
+            v1Playlist["name"] = "V1 empty";
+            v1Playlist["tracks"] = new List<object>();
+            Dictionary<string, object> v1Root = new Dictionary<string, object>();
+            v1Root["version"] = 1;
+            v1Root["playlists"] = new List<object> { v1Playlist };
+            File.WriteAllText(v1File, Json.Encode(v1Root), new UTF8Encoding(false));
+            List<PlaylistDef> v1List;
+            TestSupport.Assert(PlaylistStore.TryLoad(v1File, out v1List) && v1List.Count == 1
+                && v1List[0].Name == "V1 empty" && v1List[0].Paths.Count == 0,
+                "v1 legacy file without hashes/entries loads");
+            string v1Target = Path.Combine(root, "v1-lists");
+            List<PlaylistDef> v1TargetList = new List<PlaylistDef>();
+            string v1Error;
+            int v1Migrated = MainForm.ImportLegacyIntoStore(v1Target, v1TargetList, v1List, out v1Error);
+            TestSupport.Assert(v1Error.Length == 0 && v1Migrated == 1 && v1TargetList.Count == 1,
+                "v1 legacy playlist migrates to an independent file");
+            PlaylistStore.PlaylistLoadReport v1Report;
+            List<PlaylistDef> v1Loaded = PlaylistStore.LoadDirectory(v1Target, out v1Report);
+            TestSupport.Assert(v1Loaded.Count == 1 && v1Loaded[0].Name == "V1 empty" && v1Loaded[0].Paths.Count == 0,
+                "migrated v1 playlist loads from directory");
+
+            string legacyFile = Path.Combine(root, "playlists.json");
+            string target = Path.Combine(root, "playlists");
+            string trackA = Path.Combine(root, "Music", "a.mp3");
+            string trackB = Path.Combine(root, "Music", "b.mp3");
+            PlaylistDef oldA = new PlaylistDef("Old A");
+            oldA.Paths.Add(trackA);
+            PlaylistEntry entryA = new PlaylistEntry();
+            entryA.Title = "A from legacy";
+            oldA.SetEntry(trackA, entryA);
+            PlaylistDef oldB = new PlaylistDef("Old B");
+            oldB.Paths.Add(trackB);
+            List<PlaylistDef> legacyList = new List<PlaylistDef>();
+            legacyList.Add(oldA);
+            legacyList.Add(oldB);
+            TestSupport.Assert(PlaylistStore.Save(legacyFile, legacyList), "legacy combined file saved");
+            List<PlaylistDef> readLegacy;
+            TestSupport.Assert(PlaylistStore.TryLoad(legacyFile, out readLegacy) && readLegacy.Count == 2,
+                "legacy combined file readable");
+
+            List<PlaylistDef> targetList = new List<PlaylistDef>();
+            string error;
+            int migrated = MainForm.ImportLegacyIntoStore(target, targetList, readLegacy, out error);
+            TestSupport.Assert(error.Length == 0 && migrated == 2 && targetList.Count == 2,
+                "legacy migration imports both playlists");
+            PlaylistStore.PlaylistLoadReport report;
+            List<PlaylistDef> loaded = PlaylistStore.LoadDirectory(target, out report);
+            TestSupport.Assert(loaded.Count == 2 && loaded[0].Name == "Old A" && loaded[1].Name == "Old B",
+                "migrated playlists load as independent files");
+            TestSupport.Assert(loaded[0].Entries.Count == 1, "playlist entries survive migration");
+
+            int beforeFiles = Directory.GetFiles(target, "*.json").Length;
+            int again = MainForm.ImportLegacyIntoStore(target, targetList, readLegacy, out error);
+            TestSupport.Assert(error.Length == 0 && again == 0 && targetList.Count == 2,
+                "migration is idempotent by playlist name");
+            TestSupport.Assert(Directory.GetFiles(target, "*.json").Length == beforeFiles,
+                "rerunning migration creates no duplicate files");
+
+            // 新版里已有同名歌单时以新版为准，旧版只补缺失的歌单
+            string target2 = Path.Combine(root, "playlists2");
+            string keeper = Path.Combine(root, "Music", "keep.mp3");
+            PlaylistDef existing = new PlaylistDef("Old A");
+            existing.Paths.Add(keeper);
+            List<PlaylistDef> list2 = new List<PlaylistDef>();
+            list2.Add(existing);
+            TestSupport.Assert(PlaylistStore.SavePlaylistFile(target2, existing, new List<string>(), out error),
+                "existing new-format playlist saved");
+            int merged = MainForm.ImportLegacyIntoStore(target2, list2, readLegacy, out error);
+            TestSupport.Assert(error.Length == 0 && merged == 1 && list2.Count == 2
+                && list2[0].Name == "Old A" && list2[0].Paths[0] == keeper
+                && list2[1].Name == "Old B",
+                "existing playlist wins; only missing legacy playlists are added");
+        }
+        finally { TestSupport.DeleteDir(root); }
+        Console.WriteLine("ok playlist migration");
     }
 
     static void TagCacheLyricsTests()

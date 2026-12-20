@@ -273,8 +273,10 @@ namespace MusicPlayer
             libraryDirty |= res.AnyChange;
             var tracksByPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
             foreach (Track track in allTracks) tracksByPath[track.Path] = track;
+            List<PlaylistDef> hashChangedPlaylists = new List<PlaylistDef>();
             foreach (PlaylistDef definition in settings.Playlists)
             {
+                bool hashChanged = false;
                 foreach (string path in definition.Paths)
                 {
                     Track track;
@@ -282,9 +284,14 @@ namespace MusicPlayer
                     if (string.Equals(definition.HashOf(path), track.Hash, StringComparison.OrdinalIgnoreCase)) continue;
                     definition.SetHash(path, track.Hash);
                     res.PlaylistHashUpdates++;
+                    hashChanged = true;
                 }
+                if (hashChanged) hashChangedPlaylists.Add(definition);
             }
-            if (res.PlaylistHashUpdates > 0) SavePlaylists();
+            // 只保存校验值发生变化的那几个歌单文件，其它歌单不受影响。
+            bool playlistSaveFailed = false;
+            for (int i = 0; i < hashChangedPlaylists.Count; i++)
+                if (!SavePlaylist(hashChangedPlaylists[i])) playlistSaveFailed = true;
             // 歌词文件/内嵌歌词可能随标签或文件状态变化，作废歌词缓存并刷新当前歌词。
             LyricLoader.ClearCache();
             ApplyFilter();
@@ -292,6 +299,7 @@ namespace MusicPlayer
             string status = string.Format("重新读取完成 · 新增 {0} 首 · 更新 {1} 首 · 跳过重复 {2} 首",
                 res.Added.Count, res.Updated.Count, res.SkippedDuplicates);
             if (res.FileInfo.Count > 0) status += string.Format(" · 刷新文件信息 {0} 首", res.FileInfo.Count);
+            if (playlistSaveFailed) status += " · 部分歌单校验值保存失败";
             SetStatus(status);
             SaveLibraryNow();
             using (var dialog = new RescanResultForm(T, res)) dialog.ShowDialog(this);

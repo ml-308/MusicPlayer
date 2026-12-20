@@ -217,7 +217,7 @@ namespace MusicPlayer
         internal static string BackupPath(string file) { return file + BackupSuffix; }
 
         // 只读这一个文件：不回退 .bak。给「备份里是上一代内容、静默回退等于让已删除的
-        // 数据复活」的调用方（playlists.json）用；曲库/设置继续走上面的 TryLoad，行为不变。
+        // 数据复活」的调用方（旧版合并歌单文件 / 每个独立歌单 JSON）用；曲库/设置继续走 TryLoad。
         public static bool TryLoadPrimary<T>(string file, ReadDocument<T> read, out T data, out FileHealth health)
         {
             data = default(T);
