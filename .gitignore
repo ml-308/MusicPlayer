@@ -21,4 +21,5 @@ desktop.ini
 _lyrtest/
 _test/
 _shot/
+tests/bin/
 *.bak

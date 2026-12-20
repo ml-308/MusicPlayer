@@ -28,6 +28,7 @@ namespace MusicPlayer
         public bool TagsFailed;
         public bool IsOffline;
         public string Lyrics = "";
+        public bool LyricsKnown;   // 内嵌歌词状态已读取（Lyrics 为空也可能是确实没有）
         public string Hash = "";      // 文件 SHA256，用于判断内容是否变化
         public long MTime;            // 文件修改时间（Unix 秒）
 
@@ -231,6 +232,7 @@ namespace MusicPlayer
                 t.SampleRate = info.SampleRate;
                 t.Lyrics = info.Lyrics;
                 t.TagsLoaded = true;
+                t.LyricsKnown = true;
             }
             catch { t.TagsFailed = true; t.TagsLoaded = true; }
         }
@@ -342,6 +344,8 @@ namespace MusicPlayer
             public double Duration;
             public int Bitrate, SampleRate;
             public string Hash = "";
+            public string Lyrics = "";
+            public bool LyricsKnown; // 新缓存才带歌词字段；旧缓存需重读一次标签
             public bool HasTags;     // 只有真正读过标签的条目才可用于 Get()
         }
 
@@ -376,7 +380,11 @@ namespace MusicPlayer
                     e.Duration = Json.GetLong(d, "dur", 0) / 1000.0;
                     e.Bitrate = Json.GetInt(d, "br", 0); e.SampleRate = Json.GetInt(d, "sr", 0);
                     e.Hash = Json.GetStr(d, "sha256", "");
-                    e.HasTags = Json.GetBool(d, "ht", true);
+                    // "ly" 是 v2.1.1 新增字段。旧缓存没有它：不能把空歌词当成
+                    // 「确实没有歌词」，否则升级后内嵌歌词仍会丢失。
+                    e.LyricsKnown = d.ContainsKey("ly");
+                    e.Lyrics = Json.GetStr(d, "ly", "");
+                    e.HasTags = Json.GetBool(d, "ht", true) && e.LyricsKnown;
                     c.map[p] = e;
                 }
             }
@@ -403,7 +411,10 @@ namespace MusicPlayer
                         d["dur"] = (long)Math.Round(e.Duration * 1000);
                         d["br"] = e.Bitrate; d["sr"] = e.SampleRate;
                         if (!string.IsNullOrEmpty(e.Hash)) d["sha256"] = e.Hash;
-                        d["ht"] = e.HasTags;
+                        // 只给真正带歌词状态的条目写 "ly"；从旧缓存原样保留的条目不写，
+                        // 这样下次加载仍会被识别为「歌词状态未知」，继续尝试重读。
+                        if (e.LyricsKnown) d["ly"] = e.Lyrics ?? "";
+                        d["ht"] = e.HasTags && e.LyricsKnown;
                         arr.Add(d);
                     }
                     dirty = false;
@@ -428,7 +439,7 @@ namespace MusicPlayer
             {
                 if (!map.TryGetValue(path, out e)) return null;
             }
-            if (!e.HasTags) return null;
+            if (!e.HasTags || !e.LyricsKnown) return null;
             if (e.Size != size) return null;
             long mt = ToUnix(mtime);
             if (e.MTime != mt && mt != 0) return null;
@@ -437,6 +448,7 @@ namespace MusicPlayer
             t.Genre = e.Genre; t.Year = e.Year; t.TrackNo = e.TrackNo;
             t.TrackTotal = e.TrackTotal; t.DiscNo = e.DiscNo; t.Channels = e.Channels;
             t.Duration = e.Duration; t.Bitrate = e.Bitrate; t.SampleRate = e.SampleRate;
+            t.Lyrics = e.Lyrics ?? "";
             return t;
         }
 
@@ -453,6 +465,8 @@ namespace MusicPlayer
                 e.Genre = t.Genre; e.Year = t.Year; e.TrackNo = t.TrackNo;
                 e.TrackTotal = t.TrackTotal; e.DiscNo = t.DiscNo; e.Channels = t.Channels;
                 e.Duration = t.Duration; e.Bitrate = t.Bitrate; e.SampleRate = t.SampleRate;
+                e.Lyrics = t.Lyrics ?? "";
+                e.LyricsKnown = true;
                 map[path] = e;
                 dirty = true;
             }
@@ -477,20 +491,49 @@ namespace MusicPlayer
             return e.Hash ?? "";
         }
 
-        // 只记录校验值，不影响「标签是否已读取」的判断
+        // 记录校验值；元数据变了就作废旧标签（调用方应在 FillTags 之前处理标签）。
         public void PutHash(string path, long size, DateTime mtime, string hash)
         {
+            PutHashCore(path, size, mtime, hash, true);
+        }
+
+        // 已确认文件内容没变（仅大小/时间变了）时使用：保留旧标签，只更新元数据与哈希。
+        public void UpdateHashPreservingTags(string path, long size, DateTime mtime, string hash)
+        {
+            PutHashCore(path, size, mtime, hash, false);
+        }
+
+        void PutHashCore(string path, long size, DateTime mtime, string hash, bool invalidateTagsOnMetadataChange)
+        {
             if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(hash)) return;
+            long mt = ToUnix(mtime);
             lock (gate)
             {
                 Entry e;
-                if (!map.TryGetValue(path, out e))
+                bool isNew = !map.TryGetValue(path, out e);
+                if (isNew)
                 {
                     e = new Entry();
                     map[path] = e;
                 }
-                e.Size = size;
-                e.MTime = ToUnix(mtime);
+                if (isNew || e.Size != size || e.MTime != mt)
+                {
+                    e.Size = size;
+                    e.MTime = mt;
+                    if (invalidateTagsOnMetadataChange)
+                    {
+                        // 元数据变了：旧标签/歌词不再可信，清掉它们，等下一次 FillTags 重新读取。
+                        // 否则 FillTags 会拿着旧标签当新内容用。
+                        e.Title = ""; e.Artist = ""; e.Album = ""; e.AlbumArtist = ""; e.Genre = "";
+                        e.Year = 0; e.TrackNo = 0; e.TrackTotal = 0; e.DiscNo = 0; e.Channels = 0;
+                        e.Duration = 0; e.Bitrate = 0; e.SampleRate = 0;
+                        e.Lyrics = "";
+                        e.LyricsKnown = false;
+                        e.HasTags = false;
+                        e.Hash = "";
+                    }
+                    dirty = true;
+                }
                 if (e.Hash != hash)
                 {
                     e.Hash = hash;

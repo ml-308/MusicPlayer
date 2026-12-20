@@ -35,10 +35,14 @@ namespace UpdateKit
         // 发布附件（用于应用内直接下载更新）
         public string ExeUrl = "";      // 便携版 MusicPlayer.exe 直链
         public long ExeSize;
+        public string ExeSha256 = "";   // GitHub Release API 提供的 sha256 校验值（已规范化为 64 位小写）
         public string SetupUrl = "";    // 安装包直链
         public long SetupSize;
+        public string SetupSha256 = "";
 
-        public bool CanSelfUpdate { get { return !string.IsNullOrEmpty(ExeUrl); } }
+        public bool HasPortableExe { get { return !string.IsNullOrEmpty(ExeUrl); } }
+        // 没有可信 SHA256 的下载不允许自动替换当前程序。
+        public bool CanSelfUpdate { get { return HasPortableExe && ExeSha256.Length == 64; } }
 
         public string Headline()
         {
@@ -54,7 +58,7 @@ namespace UpdateKit
         public const string AppName = "轻音播放器";
         public const string Owner = "ml-308";
         public const string RepoSlug = "MusicPlayer";
-        public const string CurrentVersion = "2.1.0";
+        public const string CurrentVersion = "2.1.1";
 
         public const string AppUrl = "https://github.com/" + Owner + "/" + RepoSlug;
         public const string ReleasesUrl = AppUrl + "/releases";
@@ -220,7 +224,7 @@ namespace UpdateKit
         }
 
         // ===== 发布附件解析（便携 exe / 安装包） =====
-        static void ParseAssets(string body, UpdateInfo info)
+        internal static void ParseAssets(string body, UpdateInfo info)
         {
             if (string.IsNullOrEmpty(body)) return;
             int key = body.IndexOf("\"assets\"", StringComparison.Ordinal);
@@ -242,7 +246,9 @@ namespace UpdateKit
                     string name = JsonString(obj, "name");
                     string url = JsonString(obj, "browser_download_url");
                     long size = JsonLong(obj, "size");
-                    if (name.Length > 0 && url.Length > 0) ConsiderAsset(info, name, url, size);
+                    // GitHub Release API 的资产对象带有 "digest": "sha256:..."。
+                    string digest = JsonString(obj, "digest");
+                    if (name.Length > 0 && url.Length > 0) ConsiderAsset(info, name, url, size, digest);
                     p = end + 1;
                     continue;
                 }
@@ -250,18 +256,40 @@ namespace UpdateKit
             }
         }
 
-        static void ConsiderAsset(UpdateInfo info, string name, string url, long size)
+        static void ConsiderAsset(UpdateInfo info, string name, string url, long size, string digest)
         {
             string low = name.ToLowerInvariant();
             if (!low.EndsWith(".exe")) return;
+            string sha = NormalizeSha256(digest);
             if (low.Contains("setup") || low.Contains("install"))
             {
-                if (info.SetupUrl.Length == 0) { info.SetupUrl = url; info.SetupSize = size; }
+                // 优先选带有效 SHA256 的附件：第一个同名候选缺少校验值时，
+                // 后面若还有带校验值的候选仍可被选中。
+                bool better = info.SetupUrl.Length == 0 || (info.SetupSha256.Length != 64 && sha.Length == 64);
+                if (better) { info.SetupUrl = url; info.SetupSize = size; info.SetupSha256 = sha; }
             }
             else
             {
-                if (info.ExeUrl.Length == 0) { info.ExeUrl = url; info.ExeSize = size; }
+                bool better = info.ExeUrl.Length == 0 || (info.ExeSha256.Length != 64 && sha.Length == 64);
+                if (better) { info.ExeUrl = url; info.ExeSize = size; info.ExeSha256 = sha; }
             }
+        }
+
+        /// <summary>把 "sha256:ABCD..." 规范化为 64 位小写十六进制；无效返回空串。</summary>
+        public static string NormalizeSha256(string value)
+        {
+            if (value == null) return "";
+            string s = value.Trim();
+            if (s.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring("sha256:".Length).Trim();
+            if (s.Length != 64) return "";
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return "";
+            }
+            return s.ToLowerInvariant();
         }
 
         static int SkipJsonString(string s, int i)
@@ -389,6 +417,52 @@ namespace UpdateKit
                 }
             }
             catch (Exception) { return false; }
+        }
+
+        /// <summary>
+        /// 替换当前程序前校验下载文件：必须提供有效的发布 SHA256，大小一致，
+        /// 内容哈希一致，并且确实是 PE（MZ）文件。任何一项不满足都拒绝自动更新。
+        /// </summary>
+        public static bool VerifyDownloadedUpdate(string file, string expectedSha256, long expectedSize, out string error)
+        {
+            error = "";
+            string expected = NormalizeSha256(expectedSha256);
+            if (expected.Length == 0)
+            {
+                error = "发布信息缺少有效的 SHA256 校验值，已拒绝自动更新";
+                return false;
+            }
+            if (string.IsNullOrEmpty(file) || !File.Exists(file))
+            {
+                error = "下载的更新文件不存在";
+                return false;
+            }
+            long size;
+            try { size = new FileInfo(file).Length; }
+            catch (Exception ex) { error = "无法读取下载文件：" + ex.Message; return false; }
+            if (expectedSize > 0 && size != expectedSize)
+            {
+                error = "下载文件大小与发布信息不一致（期望 " + expectedSize.ToString(CultureInfo.InvariantCulture)
+                    + " 字节，实际 " + size.ToString(CultureInfo.InvariantCulture) + " 字节）";
+                return false;
+            }
+            string actual = MusicPlayer.Library.Sha256OfFile(file);
+            if (actual.Length == 0)
+            {
+                error = "无法计算下载文件的 SHA256";
+                return false;
+            }
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                error = "下载文件 SHA256 校验失败，内容可能与发布版本不一致";
+                return false;
+            }
+            if (!LooksLikeExe(file))
+            {
+                error = "下载内容不是有效的程序文件";
+                return false;
+            }
+            return true;
         }
 
         /// <summary>

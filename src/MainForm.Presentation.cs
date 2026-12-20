@@ -11,13 +11,19 @@ namespace MusicPlayer
             btnAddFolder.Text = "添加文件夹";
             btnAddFolder.ShowText = true;
             btnAddFolder.Font = T.BoldFont;
-            btnMore = MakeIconButton(Glyphs.More, 40, "更多曲库操作");
+            btnMore = MakeIconButton(Glyphs.More, 40, "更多操作");
             libraryMenu = new ContextMenuStrip();
             libraryMenu.BackColor = T.Panel;
             libraryMenu.ForeColor = T.Text;
             libraryMenu.Font = T.BaseFont;
             ToolStripItem rescan = libraryMenu.Items.Add("重新读取文件夹 (Ctrl+R)", null, delegate { RescanFolders(); });
-            libraryMenu.Items.Add("导入播放列表…", null, delegate { ImportPlaylist(); });
+            ToolStripItem importToLibrary = libraryMenu.Items.Add("导入播放列表到曲库…", null, delegate { ImportPlaylist(); });
+            // 歌单可以直接从 m3u / 文件夹创建，不需要先把歌曲导入曲库；
+            // 这三个入口在「更多」菜单里始终可见，曲库为空时也能使用。
+            ToolStripItem importAsPlaylist = libraryMenu.Items.Add("导入为歌单 (m3u)…", null, delegate { ImportPlaylistAsNewPlaylist(); });
+            ToolStripItem importFolderAsPlaylist = libraryMenu.Items.Add("从文件夹导入为歌单…", null, delegate { ImportFolderAsNewPlaylist(); });
+            ToolStripItem addFilesToActive = libraryMenu.Items.Add("从文件添加到当前歌单…", null, delegate { AddFilesToPlaylist(activePlaylistName); });
+            addFilesToActive.Visible = false;
             ToolStripItem export = libraryMenu.Items.Add("导出当前列表…", null, delegate { ExportPlaylist(); });
             ToolStripItem shuffle = libraryMenu.Items.Add("随机打乱列表顺序", null, delegate { ShuffleList(); });
             libraryMenu.Items.Add(new ToolStripSeparator());
@@ -43,6 +49,11 @@ namespace MusicPlayer
             ToolStripItem clear = libraryMenu.Items.Add("清空全部歌曲…", null, delegate { ClearList(); });
             libraryMenu.Opening += delegate
             {
+                bool busy = scanning || restorePending;
+                bool inPlaylist = (activePaths != null);
+                addFilesToActive.Visible = inPlaylist;
+                addFilesToActive.Text = inPlaylist ? ("从文件添加到「" + activePlaylistName + "」…") : "从文件添加到当前歌单…";
+                importToLibrary.Enabled = importAsPlaylist.Enabled = importFolderAsPlaylist.Enabled = addFilesToActive.Enabled = !busy;
                 rescan.Enabled = !scanning && settings.Folders.Count > 0;
                 export.Enabled = shuffle.Enabled = sort.Enabled = view.Count > 0;
                 byArtist.Checked = sortColumn == 2;
@@ -137,14 +148,14 @@ namespace MusicPlayer
             }
             else if (inPlaylist)
             {
-                lblEmptyTitle.Text = "这个歌单还没有可播放的歌曲";
-                lblEmptyDetail.Text = "在全部歌曲中右键点击歌曲，即可加入歌单。";
+                lblEmptyTitle.Text = "这个歌单还没有歌曲";
+                lblEmptyDetail.Text = "点击右上角「更多」从文件添加，或把文件/文件夹拖到左侧歌单。";
                 btnEmptyPrimary.Text = "浏览全部歌曲";
             }
             else
             {
                 lblEmptyTitle.Text = "添加本地音乐";
-                lblEmptyDetail.Text = "选择音乐文件夹，或将歌曲直接拖到这里。";
+                lblEmptyDetail.Text = "选择音乐文件夹，或将歌曲拖到这里；右上角「更多」可把 m3u/文件夹直接导入为歌单。";
                 btnEmptyPrimary.Text = "添加文件夹";
             }
             bool busy = scanning || restorePending;

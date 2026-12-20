@@ -713,8 +713,8 @@ namespace MusicPlayer
             listMenu.Items.Add("随机打乱列表", null, delegate(object s, EventArgs e) { ShuffleList(); });
             listMenu.Items.Add("重新读取文件夹并与曲库同步 (Ctrl+R)", null, delegate(object s, EventArgs e) { RescanFolders(); });
             // 两个导入入口并存：写入曲库 / 新建具名歌单（歌单自带曲目信息，不写入曲库）
-            listMenu.Items.Add("导入播放列表到曲库 (m3u)", null, delegate(object s, EventArgs e) { ImportPlaylist(); });
-            listMenu.Items.Add("导入为歌单 (m3u)", null, delegate(object s, EventArgs e) { ImportPlaylistAsNewPlaylist(); });
+            listMenu.Items.Add("导入播放列表到曲库 (m3u)…", null, delegate(object s, EventArgs e) { ImportPlaylist(); });
+            listMenu.Items.Add("导入为歌单 (m3u)…", null, delegate(object s, EventArgs e) { ImportPlaylistAsNewPlaylist(); });
             listMenu.Items.Add("从文件夹导入为歌单…", null, delegate(object s, EventArgs e) { ImportFolderAsNewPlaylist(); });
             listMenu.Items.Add("导出播放列表 (m3u)", null, delegate(object s, EventArgs e) { ExportPlaylist(); });
             listMenu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)

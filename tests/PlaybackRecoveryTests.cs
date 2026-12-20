@@ -66,7 +66,7 @@ internal static class PlaybackRecoveryTests
         Console.WriteLine("PASS " + message);
     }
 
-    static void Main()
+    public static void Run()
     {
         using (var test = new Scenario("winrt"))
         {

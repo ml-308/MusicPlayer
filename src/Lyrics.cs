@@ -64,6 +64,21 @@ namespace MusicPlayer
             Lyrics ly;
             if (cache.TryGetValue(t.Path, out ly)) return ly;
             ly = Load(t.Path, t.Lyrics, t.Title, t.Artist);
+            if (!ly.Found && !t.LyricsKnown && !string.IsNullOrEmpty(t.Path))
+            {
+                // 文件暂时不可用时不写缓存：恢复可用后还要再查一次内嵌歌词。
+                if (!File.Exists(t.Path)) return ly;
+                // 歌单自带曲目（或旧缓存恢复的曲目）不保存内嵌歌词状态时，
+                // 在播放到它时按需读一次标签里的内嵌歌词；不读整个音频文件。
+                string embedded = "";
+                try { embedded = TagReader.Read(t.Path).Lyrics; } catch { }
+                t.LyricsKnown = true;
+                if (!string.IsNullOrEmpty(embedded))
+                {
+                    t.Lyrics = embedded;
+                    ly = Load(t.Path, embedded, t.Title, t.Artist);
+                }
+            }
             cache[t.Path] = ly;
             return ly;
         }

@@ -201,9 +201,12 @@ namespace UpdateKit
             _status.ForeColor = Muted;
             _status.Font = UiFont(8.5f);
             _status.AutoEllipsis = true;
-            _status.Text = info.CanSelfUpdate
-                ? "可直接在应用内下载并自动重启更新（约 " + SizeText(info.ExeSize) + "）。"
-                : "此版本没有便携程序附件，将打开 Release 页面手动下载。";
+            if (info.CanSelfUpdate)
+                _status.Text = "可直接在应用内下载并自动重启更新（约 " + SizeText(info.ExeSize) + "）。";
+            else if (info.HasPortableExe)
+                _status.Text = "发布附件缺少 SHA256 校验值，无法自动校验；将打开 Release 页面手动下载。";
+            else
+                _status.Text = "此版本没有便携程序附件，将打开 Release 页面手动下载。";
             _status.SetBounds(22, 340, 516, 20);
             Controls.Add(_status);
 
@@ -277,10 +280,14 @@ namespace UpdateKit
 
         void OnDownloaded(bool ok, string file)
         {
-            if (ok && !UpdateCheck.LooksLikeExe(file))
+            if (ok)
             {
-                ok = false;
-                UpdateCheck.LastDownloadError = "下载内容不是有效的程序文件";
+                string verifyError;
+                if (!UpdateCheck.VerifyDownloadedUpdate(file, _info.ExeSha256, _info.ExeSize, out verifyError))
+                {
+                    ok = false;
+                    UpdateCheck.LastDownloadError = verifyError;
+                }
             }
             if (!ok)
             {
