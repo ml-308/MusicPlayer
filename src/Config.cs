@@ -179,6 +179,18 @@ namespace MusicPlayer
             return Hashes.TryGetValue(path, out h) ? h : "";
         }
 
+        // 本歌单自己的路径索引：只按路径规范化判重，不看音频内容 / SHA256，也不涉及其它歌单或曲库。
+        public HashSet<string> PathKeySet()
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < Paths.Count; i++)
+            {
+                string key = TrackImport.PathKey(Paths[i]);
+                if (key.Length > 0) set.Add(key);
+            }
+            return set;
+        }
+
         public void SetHash(string path, string hash)
         {
             if (string.IsNullOrEmpty(path)) return;

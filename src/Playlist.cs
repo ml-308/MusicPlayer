@@ -16,6 +16,15 @@ namespace MusicPlayer
         List<int> history = new List<int>();
         Random rnd = new Random();
 
+        // 歌单判重规则（原子操作）：只比较规范化后的文件路径，不看内容哈希；
+        // have 必须是「本歌单自己」的路径集合，所以同一首歌可以独立存在于多个歌单。
+        public static bool TryAddUniquePath(HashSet<string> have, string rawPath, out string normalized)
+        {
+            normalized = TrackImport.PathKey(rawPath);
+            if (string.IsNullOrEmpty(normalized) || have == null || !have.Add(normalized)) return false;
+            return true;
+        }
+
         public static string ModeName(string mode)
         {
             if (mode == "sequential") return "顺序播放";

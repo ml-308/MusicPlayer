@@ -256,8 +256,8 @@ namespace MusicPlayer
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string old in definition.Paths)
             {
-                string path = TrackImport.PathKey(old);
-                if (path.Length == 0 || !seen.Add(path)) continue;
+                string path;
+                if (!Playlist.TryAddUniquePath(seen, old, out path)) continue;
                 paths.Add(path);
                 string hash = definition.HashOf(old);
                 if (hash.Length > 0) definition.SetHash(path, hash);
@@ -677,13 +677,13 @@ namespace MusicPlayer
         void AddSelectedPaths(PlaylistDef pd)
         {
             if (pd == null || list == null) return;
-            HashSet<string> have = new HashSet<string>(pd.Paths, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> have = pd.PathKeySet();
             foreach (int i in list.SelectedIndices)
             {
                 if (i < 0 || i >= view.Count) continue;
                 Track t = view[i];
-                string p = t.Path;
-                if (!have.Add(p)) continue;
+                string p;
+                if (!Playlist.TryAddUniquePath(have, t.Path, out p)) continue;
                 pd.Paths.Add(p);
                 if (!string.IsNullOrEmpty(t.Hash)) pd.SetHash(p, t.Hash);
                 // 歌单自带曲目信息：把当前已知的标签一并写进歌单
@@ -798,7 +798,7 @@ namespace MusicPlayer
                 catch (Exception ex) { LogQuiet("展开拖入的文件夹失败", ex); }
             }
 
-            HashSet<string> have = new HashSet<string>(pd.Paths, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> have = pd.PathKeySet();
             List<string> previousPaths = new List<string>(pd.Paths);    // 保存失败时回滚用
             int added = 0;
             int skipped = 0;
@@ -810,7 +810,9 @@ namespace MusicPlayer
                 try { audio = File.Exists(path) && TagReader.IsAudio(path, settings.Extensions); }
                 catch (Exception ex) { LogQuiet("校验加入歌单的文件失败：" + path, ex); audio = false; }
                 if (!audio) { skipped++; continue; }
-                if (!have.Add(path)) { skipped++; continue; }   // 去重（OrdinalIgnoreCase，与既有歌单操作一致）
+                string uniquePath;
+                if (!Playlist.TryAddUniquePath(have, path, out uniquePath)) { skipped++; continue; }
+                path = uniquePath;
                 Track t = Library.MakeTrack(path);              // 只取基础信息，不读标签（读标签在后台）
                 pd.Paths.Add(path);
                 // FromTrack 里 Tags = t.TagsLoaded && !t.TagsFailed；这里的 track 从未读过标签，
@@ -923,12 +925,15 @@ namespace MusicPlayer
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             List<string> ps = new List<string>();
             var entries = new Dictionary<string, PlaylistEntry>(StringComparer.OrdinalIgnoreCase);
+            var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < view.Count; i++)
             {
                 Track t = view[i];
-                ps.Add(t.Path);
+                string path;
+                if (!Playlist.TryAddUniquePath(have, t.Path, out path)) continue;
+                ps.Add(path);
                 PlaylistEntry entry = PlaylistEntry.FromTrack(t);
-                if (entry != null) entries[t.Path] = entry;
+                if (entry != null) entries[path] = entry;
             }
             List<string> previousPaths = new List<string>(pd.Paths);
             Dictionary<string, PlaylistEntry> previousEntries = new Dictionary<string, PlaylistEntry>(pd.Entries, pd.Entries.Comparer);
@@ -1316,8 +1321,8 @@ namespace MusicPlayer
                     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < all.Count; i++)
                     {
-                        string path = TrackImport.PathKey(all[i]);
-                        if (path.Length == 0 || !seen.Add(path)) continue;
+                        string path;
+                        if (!Playlist.TryAddUniquePath(seen, all[i], out path)) continue;
                         bool audio = false;
                         try { audio = File.Exists(path) && TagReader.IsAudio(path, settings.Extensions); }
                         catch { audio = false; }
@@ -1360,13 +1365,16 @@ namespace MusicPlayer
 
             string name = UniquePlaylistName(baseName);
             PlaylistDef pd = new PlaylistDef(name);
+            HashSet<string> have = pd.PathKeySet();
             for (int i = 0; i < tracks.Count; i++)
             {
                 Track t = tracks[i];
                 if (t == null || string.IsNullOrEmpty(t.Path)) continue;
-                pd.Paths.Add(t.Path);
-                pd.SetEntry(t.Path, PlaylistEntry.FromTrack(t));   // 曲目信息随歌单走
-                if (!string.IsNullOrEmpty(t.Hash)) pd.SetHash(t.Path, t.Hash);
+                string path;
+                if (!Playlist.TryAddUniquePath(have, t.Path, out path)) continue;
+                pd.Paths.Add(path);
+                pd.SetEntry(path, PlaylistEntry.FromTrack(t));   // 曲目信息随歌单走
+                if (!string.IsNullOrEmpty(t.Hash)) pd.SetHash(path, t.Hash);
             }
             if (pd.Paths.Count == 0)
             {

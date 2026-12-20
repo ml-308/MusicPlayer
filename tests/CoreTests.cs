@@ -16,6 +16,7 @@ internal static class CoreTests
         PlaylistMigrationTests();
         TagCacheLyricsTests();
         PlaylistBehaviourTests();
+        PlaylistDedupeRuleTests();
         TextDecodeTests();
         Console.WriteLine("PASS core");
     }
@@ -379,6 +380,60 @@ internal static class CoreTests
         }
         finally { TestSupport.DeleteDir(root); }
         Console.WriteLine("ok playlist migration");
+    }
+
+    static void PlaylistDedupeRuleTests()
+    {
+        string root = TestSupport.NewTempDir("playlist-dedupe");
+        try
+        {
+            string a = Path.Combine(root, "Music", "a.mp3");
+            string b = Path.Combine(root, "Music", "b.mp3");
+            string normA = TrackImport.PathKey(a);
+            PlaylistDef first = new PlaylistDef("First");
+            first.Paths.Add(a);
+            PlaylistDef second = new PlaylistDef("Second");
+            TestSupport.Assert(first.PathKeySet().Contains(normA), "first playlist indexes its own path");
+
+            string normalized;
+            HashSet<string> haveFirst = first.PathKeySet();
+            TestSupport.Assert(!Playlist.TryAddUniquePath(haveFirst, a, out normalized),
+                "same path is a duplicate inside one playlist");
+            HashSet<string> haveSecond = second.PathKeySet();
+            TestSupport.Assert(Playlist.TryAddUniquePath(haveSecond, a, out normalized),
+                "same path is allowed independently in another playlist");
+            second.Paths.Add(normalized);
+            TestSupport.Assert(second.PathKeySet().Contains(normA),
+                "second playlist now holds the same path independently");
+
+            // 同一歌单内，即使两首歌内容哈希相同，只要路径不同就都允许（按确认的路径规则）
+            first.SetHash(a, "same-content-hash");
+            first.SetHash(b, "same-content-hash");
+            HashSet<string> haveByPath = first.PathKeySet();
+            TestSupport.Assert(Playlist.TryAddUniquePath(haveByPath, b, out normalized),
+                "different paths are allowed even with identical content hash");
+            TestSupport.Assert(haveByPath.Count == 2, "path-only rule keeps two different paths");
+            TestSupport.Assert(!Playlist.TryAddUniquePath(haveByPath, a, out normalized),
+                "same path is still rejected after another path was added");
+            TestSupport.Assert(!Playlist.TryAddUniquePath(haveByPath, a.ToUpperInvariant(), out normalized),
+                "path check is case-insensitive inside one playlist");
+
+            string dir = Path.Combine(root, "lists");
+            string error;
+            TestSupport.Assert(PlaylistStore.SavePlaylistFile(dir, first, new List<string>(), out error),
+                "save first playlist with shared path: " + error);
+            List<string> reserved = new List<string>();
+            reserved.Add(first.FileName);
+            TestSupport.Assert(PlaylistStore.SavePlaylistFile(dir, second, reserved, out error),
+                "save second playlist with the same path: " + error);
+            PlaylistStore.PlaylistLoadReport report;
+            List<PlaylistDef> loaded = PlaylistStore.LoadDirectory(dir, out report);
+            TestSupport.Assert(loaded.Count == 2 && loaded[0].PathKeySet().Contains(normA)
+                && loaded[1].PathKeySet().Contains(normA),
+                "both independent playlist files keep the shared track path");
+        }
+        finally { TestSupport.DeleteDir(root); }
+        Console.WriteLine("ok playlist dedupe rule");
     }
 
     static void TagCacheLyricsTests()

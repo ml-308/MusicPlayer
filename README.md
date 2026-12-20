@@ -69,8 +69,8 @@
     │  └─ assets/wizard-small.png 向导头图（由 app.ico 生成）
     ├─ build-setup.cmd            只重编安装包（Inno Setup 6）
     └─ dist/                      发布产物（不进 Git）
-       ├─ MusicPlayer-2.1.1-portable.zip          免安装便携包（已含签名主程序）
-       └─ MusicPlayer-Setup-2.1.1.exe             安装包（已签名）
+       ├─ MusicPlayer-2.1.2-portable.zip          免安装便携包（已含签名主程序）
+       └─ MusicPlayer-Setup-2.1.2.exe             安装包（已签名）
 
 首次运行会在程序目录生成：
 
@@ -90,7 +90,7 @@
 设置文件还会保存上次播放的歌曲和进度。
 如果旧版已经丢失了曲库记录，可以在「全部歌曲」中使用「更多 → 重新读取文件夹」重新导入配置目录里的音乐，单独导入的文件也可重新添加。
 
-### 安装版（MusicPlayer-Setup-2.1.1.exe）
+### 安装版（MusicPlayer-Setup-2.1.2.exe）
 
 从 GitHub Releases 下载安装包，Inno Setup 6 构建的向导式安装流程：
 
@@ -106,9 +106,9 @@
 
 命令行（脚本化安装，`/TASKS` 控制快捷方式）：
 
-    MusicPlayer-Setup-2.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES
-    MusicPlayer-Setup-2.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\App" /TASKS="desktopicon"
-    MusicPlayer-Setup-2.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=""
+    MusicPlayer-Setup-2.1.2.exe /VERYSILENT /SUPPRESSMSGBOXES
+    MusicPlayer-Setup-2.1.2.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\App" /TASKS="desktopicon"
+    MusicPlayer-Setup-2.1.2.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=""
     "%LOCALAPPDATA%\Programs\LightMusicPlayer\unins000.exe" /VERYSILENT
 
 > 从 1.0.x 的自绘安装器升级：安装包沿用同一 `AppId` 与同一安装目录，装完会自动删除旧版
@@ -220,6 +220,8 @@
 * 在歌单里按 Delete 只把歌曲移出歌单；要彻底从曲库移除请用右键「从曲库彻底移除」
 * 歌单是独立实体：歌单里的每首曲目自带歌名、艺人、专辑、时长等信息，曲目不在曲库里也能正常显示与播放
 * 新建 / 导入歌单不依赖曲库：从 m3u 或文件夹直接「导入为歌单」不需要先把歌曲导入全部歌曲，曲库为空时也能用
+* 判重只针对当前歌单 + 文件路径：同一路径在同一歌单内不重复（大小写 / 斜杠写法不同也按同一路径），
+  同一首歌可以在多个歌单中各自独立存在；曲库或其它歌单里的重复音乐不影响本歌单，路径不同但内容相同的音频也允许共存
 * 歌单只保存歌曲路径与这些曲目信息，不复制音乐文件本身
 * 导入歌单时重名会自动加后缀区分，不会覆盖已有的同名歌单
 * 从文件添加到歌单有四个入口：侧边栏歌单右键「从文件添加到本歌单…」、把文件 / 文件夹拖到侧边栏的歌单上、
@@ -389,10 +391,10 @@ System.Windows.Forms 与 Windows.Media（WinRT），没有任何第三方 DLL。
 1. 本地修改后提交、打标签并推送：
 
       git add -A
-      git commit -m "release: v2.1.1"
-      git tag v2.1.1
+      git commit -m "release: v2.1.2"
+      git tag v2.1.2
       git push origin main
-      git push origin v2.1.1
+      git push origin v2.1.2
 
 2. 打包产物：双击 src\build.bat 编译主程序，再双击 build-setup.cmd 生成安装包，
    得到 dist/ 下的 MusicPlayer-<版本>-portable.zip 与 MusicPlayer-Setup-<版本>.exe。
